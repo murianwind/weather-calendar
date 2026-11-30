@@ -13,6 +13,10 @@ REG_ID_TEMP = os.environ.get('REG_ID_TEMP', '11B10101')
 REG_ID_LAND = os.environ.get('REG_ID_LAND', '11B00000')
 API_KEY = os.environ['KMA_API_KEY']
 
+# 중기예보 표시 범위(D+N). 18시 1회 발표라 낮에는 D+10이 없으므로 D+9로 고정.
+MID_START_OFFSET = 4
+MID_END_OFFSET = 9
+
 def get_weather_info(sky, pty):
     sky, pty = str(sky), str(pty)
     if pty == '1': return "🌧️", "비"
@@ -74,20 +78,64 @@ def get_base_datetime(now):
         return prev.strftime('%Y%m%d'), "2300"
 
 def get_tmfc_candidates(now):
-    candidates = []
+    """중기예보는 매일 18시 1회 발표(2026-11-27~). 최신 발표 -> 직전 발표 순서."""
     effective_now = now - timedelta(minutes=30)
-    if effective_now.hour < 6:
-        c1 = (effective_now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
-        c2 = (effective_now - timedelta(days=2)).replace(hour=18, minute=0, second=0, microsecond=0)
-    elif effective_now.hour < 18:
-        c1 = effective_now.replace(hour=6, minute=0, second=0, microsecond=0)
-        c2 = (effective_now - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
+    latest = effective_now.replace(hour=18, minute=0, second=0, microsecond=0)
+    if effective_now < latest:
+        latest -= timedelta(days=1)
+    return [latest, latest - timedelta(days=1)]
+
+def build_mid_event(cur_dt, tm_fc_dt, t_items, l_items, location, update_ts):
+    """발표일(tm_fc_dt) 기준 field(N일 후)로 cur_dt의 중기 이벤트를 만든다. 필드가 없으면 None."""
+    field_i = (cur_dt.date() - tm_fc_dt.date()).days
+    t_min = t_items.get(f'taMin{field_i}')
+    t_max = t_items.get(f'taMax{field_i}')
+    wf_rep = l_items.get(f'wf{field_i}Pm') if field_i <= 7 else l_items.get(f'wf{field_i}')
+    if t_min is None or t_max is None or wf_rep is None:
+        return None
+
+    if field_i <= 7:
+        wf_am = l_items.get(f'wf{field_i}Am')
+        wf_pm = l_items.get(f'wf{field_i}Pm')
+        rn_am = l_items.get(f'rnSt{field_i}Am')
+        rn_pm = l_items.get(f'rnSt{field_i}Pm')
+        mid_desc = [
+            f"[오전] {get_mid_emoji(wf_am)} {wf_am} (☔{rn_am}%)",
+            f"[오후] {get_mid_emoji(wf_pm)} {wf_pm} (☔{rn_pm}%)",
+        ]
     else:
-        c1 = effective_now.replace(hour=18, minute=0, second=0, microsecond=0)
-        c2 = effective_now.replace(hour=6, minute=0, second=0, microsecond=0)
-    candidates.append(c1)
-    candidates.append(c2)
-    return candidates
+        wf_val = l_items.get(f'wf{field_i}')
+        rn_st = l_items.get(f'rnSt{field_i}')
+        mid_desc = [f"[종일] {get_mid_emoji(wf_val)} {wf_val} (☔{rn_st}%)"]
+    mid_desc.append(f"\n최종 업데이트: {update_ts} (KST)")
+
+    event = Event()
+    event.add('summary', f"{get_mid_emoji(wf_rep)} {t_min}/{t_max}°C")
+    event.add('location', location)
+    event.add('description', "\n".join(mid_desc))
+    event.add('dtstart', cur_dt.date())
+    event.add('dtend', (cur_dt + timedelta(days=1)).date())
+    event.add('uid', f"{cur_dt.strftime('%Y%m%d')}@mid")
+    return event
+
+def fetch_mid_release(tm_fc_dt):
+    """tm_fc_dt 발표분의 (tm_fc_dt, 기온 item, 육상 item). 실패하면 None."""
+    tm_fc_str = tm_fc_dt.strftime('%Y%m%d%H%M')
+    base = "https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService"
+    t_res = fetch_api(f"{base}/getMidTa?dataType=JSON&regId={REG_ID_TEMP}&tmFc={tm_fc_str}&authKey={API_KEY}")
+    if t_res is None:
+        print(f"[중기예보] tmFc={tm_fc_str} 온도 API 실패 -> 육상 API 호출은 생략")
+        return None
+    l_res = fetch_api(f"{base}/getMidLandFcst?dataType=JSON&regId={REG_ID_LAND}&tmFc={tm_fc_str}&authKey={API_KEY}")
+    if l_res is None:
+        return None
+    try:
+        return (tm_fc_dt,
+                t_res['response']['body']['items']['item'][0],
+                l_res['response']['body']['items']['item'][0])
+    except (KeyError, IndexError, TypeError) as e:
+        print(f"[중기예보] tmFc={tm_fc_str} 파싱 실패: {type(e).__name__}: {e}")
+        return None
 
 def load_cached_events(ics_path):
     """기존 weather.ics에서 날짜별 이벤트를 raw 바이트로 캐싱"""
@@ -129,8 +177,8 @@ def main():
 
     today_dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
     short_end_str = (today_dt + timedelta(days=3)).strftime('%Y%m%d')  # D+0~D+3 단기
-    mid_start_dt  = today_dt + timedelta(days=4)                        # D+4부터 중기
-    mid_end_dt    = today_dt + timedelta(days=10)                       # D+10까지
+    mid_start_dt  = today_dt + timedelta(days=MID_START_OFFSET)         # D+4부터 중기
+    mid_end_dt    = today_dt + timedelta(days=MID_END_OFFSET)           # D+9까지
 
     cal = Calendar()
     cal.add('X-WR-CALNAME', '기상청 날씨')
@@ -213,84 +261,29 @@ def main():
                 cal.add_component(event)
                 processed_dates.add(d_str)
 
-    # --- [4. 중기 예보: D+4 ~ D+10] ---
-    tmfc_candidates = get_tmfc_candidates(now)
-    t_res, l_res, tm_fc_dt = None, None, None
-    for candidate in tmfc_candidates:
-        tm_fc_str = candidate.strftime('%Y%m%d%H%M')
-        url_mid_temp = (
-            f"https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService/getMidTa"
-            f"?dataType=JSON&regId={REG_ID_TEMP}&tmFc={tm_fc_str}&authKey={API_KEY}"
-        )
-        url_mid_land = (
-            f"https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService/getMidLandFcst"
-            f"?dataType=JSON&regId={REG_ID_LAND}&tmFc={tm_fc_str}&authKey={API_KEY}"
-        )
-        t_try = fetch_api(url_mid_temp)
-        if t_try is None:
-            print(f"[중기예보] tmFc={tm_fc_str} 온도 API 실패 -> 육상 API 호출은 생략하고 다음 후보로")
-            continue
-        l_try = fetch_api(url_mid_land)
-        if t_try and l_try:
-            t_res, l_res, tm_fc_dt = t_try, l_try, candidate
-            break
-
-    if tm_fc_dt is None:
-        print(f"[중기예보] 후보 tmFc {[c.strftime('%Y%m%d%H%M') for c in tmfc_candidates]} 전부 실패 -> 캐시 재사용 예정")
+    # --- [4. 중기 예보: D+4 ~ D+9] ---
+    # 발표분은 새 발표가 나오면 조회할 수 없으므로 "최신 -> 직전" 순으로 처음 성공한 하나만 쓴다.
+    release = next(filter(None, map(fetch_mid_release, get_tmfc_candidates(now))), None)
+    if release is None:
+        print("[중기예보] 발표분 조회 전부 실패 -> 캐시 재사용 예정")
         api_fallback_occurred = True
 
-    t_items, l_items = None, None
-    if t_res and l_res and tm_fc_dt:
-        try:
-            t_items = t_res['response']['body']['items']['item'][0]
-            l_items = l_res['response']['body']['items']['item'][0]
-        except (KeyError, IndexError, TypeError) as e:
-            print(f"[중기예보] 파싱 실패: {type(e).__name__}: {e}")
-            api_fallback_occurred = True
-
-    # D+4 ~ D+10 순서대로 채우기
     cur_dt = mid_start_dt
     while cur_dt <= mid_end_dt:
         d_str = cur_dt.strftime('%Y%m%d')
-        event = None
 
-        # 1순위: 새 중기 데이터
-        if t_items and l_items and tm_fc_dt:
-            field_i = (cur_dt.date() - tm_fc_dt.date()).days
-            t_min = t_items.get(f'taMin{field_i}')
-            t_max = t_items.get(f'taMax{field_i}')
-            wf_rep = l_items.get(f'wf{field_i}Pm') if field_i <= 7 else l_items.get(f'wf{field_i}')
+        # 1순위: 중기 API 데이터 (18시 발표는 5일 후부터라 18:30 이후 D+4는 필드가 없음)
+        event = build_mid_event(cur_dt, *release, LOCATION_NAME, update_ts) if release else None
 
-            if t_min is not None and t_max is not None and wf_rep is not None:
-                mid_desc = []
-                if field_i <= 7:
-                    wf_am = l_items.get(f'wf{field_i}Am')
-                    wf_pm = l_items.get(f'wf{field_i}Pm')
-                    rn_am = l_items.get(f'rnSt{field_i}Am')
-                    rn_pm = l_items.get(f'rnSt{field_i}Pm')
-                    mid_desc.append(f"[오전] {get_mid_emoji(wf_am)} {wf_am} (☔{rn_am}%)")
-                    mid_desc.append(f"[오후] {get_mid_emoji(wf_pm)} {wf_pm} (☔{rn_pm}%)")
-                else:
-                    wf_val = l_items.get(f'wf{field_i}')
-                    rn_st  = l_items.get(f'rnSt{field_i}')
-                    mid_desc.append(f"[종일] {get_mid_emoji(wf_val)} {wf_val} (☔{rn_st}%)")
-                mid_desc.append(f"\n최종 업데이트: {update_ts} (KST)")
-
-                event = Event()
-                event.add('summary', f"{get_mid_emoji(wf_rep)} {t_min}/{t_max}°C")
-                event.add('location', LOCATION_NAME)
-                event.add('description', "\n".join(mid_desc))
-                event.add('dtstart', cur_dt.date())
-                event.add('dtend', (cur_dt + timedelta(days=1)).date())
-                event.add('uid', f"{d_str}@mid")
-
-        # 2순위: 캐시 재사용
+        # 2순위: 캐시 재사용 (낮에 만든 D+4 등)
         if event is None and d_str in cached_events:
             event = event_from_cache(cached_events[d_str])
 
         if event is not None:
             cal.add_component(event)
             processed_dates.add(d_str)
+        else:
+            api_fallback_occurred = True  # API로도 캐시로도 못 채운 날이 있음
 
         cur_dt += timedelta(days=1)
 
