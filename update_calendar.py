@@ -118,14 +118,6 @@ def build_mid_event(cur_dt, tm_fc_dt, t_items, l_items, location, update_ts):
     event.add('uid', f"{cur_dt.strftime('%Y%m%d')}@mid")
     return event
 
-def build_event_from_releases(cur_dt, releases, location, update_ts):
-    """최신 발표부터 차례로 시도해 cur_dt를 채울 수 있는 첫 이벤트를 반환."""
-    for tm_fc_dt, t_items, l_items in releases:
-        event = build_mid_event(cur_dt, tm_fc_dt, t_items, l_items, location, update_ts)
-        if event is not None:
-            return event
-    return None
-
 def fetch_mid_release(tm_fc_dt):
     """tm_fc_dt 발표분의 (tm_fc_dt, 기온 item, 육상 item). 실패하면 None."""
     tm_fc_str = tm_fc_dt.strftime('%Y%m%d%H%M')
@@ -270,40 +262,28 @@ def main():
                 processed_dates.add(d_str)
 
     # --- [4. 중기 예보: D+4 ~ D+9] ---
-    # 최신 발표부터 필요할 때만 순서대로 불러온다(18:30 이후 D+4는 직전 발표에서 채움).
-    pending_tmfc = get_tmfc_candidates(now)
-    releases = []
-
-    def load_next_release():
-        while pending_tmfc:
-            release = fetch_mid_release(pending_tmfc.pop(0))
-            if release:
-                releases.append(release)
-                return True
-        return False
-
-    load_next_release()
-    if not releases:
+    # 발표분은 새 발표가 나오면 조회할 수 없으므로 "최신 -> 직전" 순으로 처음 성공한 하나만 쓴다.
+    release = next(filter(None, map(fetch_mid_release, get_tmfc_candidates(now))), None)
+    if release is None:
         print("[중기예보] 발표분 조회 전부 실패 -> 캐시 재사용 예정")
+        api_fallback_occurred = True
 
     cur_dt = mid_start_dt
     while cur_dt <= mid_end_dt:
         d_str = cur_dt.strftime('%Y%m%d')
 
-        # 1순위: 중기 API 데이터 (최신 발표에 필드가 없으면 직전 발표로)
-        event = build_event_from_releases(cur_dt, releases, LOCATION_NAME, update_ts)
-        while event is None and releases and load_next_release():
-            event = build_event_from_releases(cur_dt, releases, LOCATION_NAME, update_ts)
+        # 1순위: 중기 API 데이터 (18시 발표는 5일 후부터라 18:30 이후 D+4는 필드가 없음)
+        event = build_mid_event(cur_dt, *release, LOCATION_NAME, update_ts) if release else None
 
-        # 2순위: 캐시 재사용 (API로 못 채운 날이므로 폴백으로 기록)
-        if event is None:
-            api_fallback_occurred = True
-            if d_str in cached_events:
-                event = event_from_cache(cached_events[d_str])
+        # 2순위: 캐시 재사용 (낮에 만든 D+4 등)
+        if event is None and d_str in cached_events:
+            event = event_from_cache(cached_events[d_str])
 
         if event is not None:
             cal.add_component(event)
             processed_dates.add(d_str)
+        else:
+            api_fallback_occurred = True  # API로도 캐시로도 못 채운 날이 있음
 
         cur_dt += timedelta(days=1)
 
