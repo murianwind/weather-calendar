@@ -285,7 +285,6 @@ def main():
     load_next_release()
     if not releases:
         print("[중기예보] 발표분 조회 전부 실패 -> 캐시 재사용 예정")
-        api_fallback_occurred = True
 
     cur_dt = mid_start_dt
     while cur_dt <= mid_end_dt:
@@ -296,9 +295,11 @@ def main():
         while event is None and releases and load_next_release():
             event = build_event_from_releases(cur_dt, releases, LOCATION_NAME, update_ts)
 
-        # 2순위: 캐시 재사용
-        if event is None and d_str in cached_events:
-            event = event_from_cache(cached_events[d_str])
+        # 2순위: 캐시 재사용 (API로 못 채운 날이므로 폴백으로 기록)
+        if event is None:
+            api_fallback_occurred = True
+            if d_str in cached_events:
+                event = event_from_cache(cached_events[d_str])
 
         if event is not None:
             cal.add_component(event)

@@ -100,3 +100,58 @@ def test_pick_event_falls_back_to_older_release_for_d4_in_evening():
     ev = uc.build_event_from_releases(TODAY + timedelta(days=4), releases, '주소', 'ts')
     assert str(ev['uid']) == '20261204@mid'
     assert str(ev['summary']) == '☀️ 5/10°C'
+
+
+# ---------------------------------------------------------------------------
+# Feature: main() 종료코드 — 중기를 API로 못 채우면 폴백(실패)으로 알린다
+# ---------------------------------------------------------------------------
+EMPTY_SHORT = {'response': {'body': {'items': {'item': []}}}}
+
+
+def run_main(monkeypatch, tmp_path, hour, failing_tmfc=()):
+    """Given 고정 시각과 발표분별 성공/실패 / When main() / Then 종료코드와 중기 이벤트 날짜."""
+    from icalendar import Calendar
+    t, l = release()
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return KST.localize(datetime(2026, 11, 30, hour, 0))
+
+    def fake_fetch(url):
+        if 'tmFc=' not in url:
+            return EMPTY_SHORT
+        if url.split('tmFc=')[1][:12] in failing_tmfc:
+            return None
+        item = t if 'getMidTa' in url else l
+        return {'response': {'body': {'items': {'item': [item]}}}}
+
+    monkeypatch.setattr(uc, 'datetime', FakeDT)
+    monkeypatch.setattr(uc, 'fetch_api', fake_fetch)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        uc.main()
+    cal = Calendar.from_ical((tmp_path / 'weather.ics').read_bytes())
+    mids = sorted(str(c['uid'])[:8] for c in cal.walk('VEVENT') if str(c['uid']).endswith('@mid'))
+    return exit_info.value.code, mids
+
+
+D4_TO_D9 = ['20261204', '20261205', '20261206', '20261207', '20261208', '20261209']
+
+
+def test_main_exit0_when_both_releases_load_in_evening(monkeypatch, tmp_path):
+    code, mids = run_main(monkeypatch, tmp_path, hour=19)
+    assert (code, mids) == (0, D4_TO_D9)
+
+
+def test_main_exit0_in_daytime_with_single_release(monkeypatch, tmp_path):
+    code, mids = run_main(monkeypatch, tmp_path, hour=10)
+    assert (code, mids) == (0, D4_TO_D9)
+
+
+def test_main_flags_fallback_when_older_release_needed_but_fails(monkeypatch, tmp_path):
+    # Given 18:30 이후 오늘 18시 발표만 성공(D+4 필드 없음), 어제 18시 발표 조회 실패
+    code, mids = run_main(monkeypatch, tmp_path, hour=19, failing_tmfc=('202611291800',))
+    # Then D+4가 비고 종료코드 1(폴백)로 워크플로우가 알 수 있어야 함
+    assert code == 1
+    assert '20261204' not in mids
