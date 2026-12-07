@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import requests
@@ -42,11 +43,11 @@ def get_mid_emoji(wf):
     if '맑음' in wf: return "☀️"
     return "☀️"
 
-def fetch_api(url, retries=1, timeout=10):
+def fetch_api(url, retries=1, timeout=(10, 30)):
     # IP 차단성 문제라면 같은 러너 안에서 재시도해봐야 어차피 같은 IP라 소용없음.
     # 대신 워크플로우(matrix)에서 job 자체를 여러 러너로 병렬 실행해 다른 IP를 노림.
-    # 그래서 여기서는 재시도를 최소화하고(기본 1회), 타임아웃도 짧게(10초) 잡아
-    # 막힌 경우 오래 붙잡혀있지 않고 빨리 실패 판정하고 넘어가게 한다.
+    # 그래서 재시도는 최소화하고(기본 1회), 연결 타임아웃은 짧게(10초) 잡아 막힌 경우 빨리 넘어간다.
+    # 서버가 연결은 받았지만 응답이 느린 경우(ReadTimeout)가 잦아서 응답 대기만 30초로 둔다.
     safe_url = url.split('&authKey=')[0] + '&authKey=***'
     for attempt in range(1, retries + 1):
         try:
@@ -290,6 +291,9 @@ def main():
     print("최종 processed_dates:", sorted(processed_dates))
     with open('weather.ics', 'wb') as f:
         f.write(cal.to_ical())
+    # 워크플로우가 시도 결과를 구간별로 병합할 수 있도록 단기/중기 API 갱신 여부를 남긴다.
+    with open('result.json', 'w', encoding='utf-8') as f:
+        json.dump({'short': short_res is not None, 'mid': release is not None, 'today': today_str}, f)
 
     if api_fallback_occurred:
         print("[결과] 일부 예보를 API에서 못 받아 캐시로 대체했습니다 (fallback 발생).")

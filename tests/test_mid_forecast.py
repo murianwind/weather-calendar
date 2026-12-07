@@ -1,4 +1,5 @@
 """중기예보 하루 1회(18시) 발표 대응 시나리오 (BDD: Given / When / Then)."""
+import json
 import os
 import sys
 from datetime import datetime, timedelta
@@ -96,7 +97,7 @@ D4_TO_D9 = ['20261204', '20261205', '20261206', '20261207', '20261208', '2026120
 TMFC_TODAY, TMFC_YDAY = '202611301800', '202611291800'
 
 
-def run_main(monkeypatch, tmp_path, hour, minute=0, unavailable=()):
+def run_main(monkeypatch, tmp_path, hour, minute=0, unavailable=(), short_ok=True):
     """Given 고정 시각과 조회 불가 발표분 / When main() / Then (종료코드, 중기 이벤트 날짜, 요청한 tmFc)."""
     from icalendar import Calendar
     t, l = release()
@@ -109,7 +110,7 @@ def run_main(monkeypatch, tmp_path, hour, minute=0, unavailable=()):
 
     def fake_fetch(url):
         if 'tmFc=' not in url:
-            return EMPTY_SHORT
+            return EMPTY_SHORT if short_ok else None
         tm_fc = url.split('tmFc=')[1][:12]
         if 'getMidTa' in url:
             requested.append(tm_fc)
@@ -162,3 +163,95 @@ def test_all_releases_fail_keeps_cache_and_flags_fallback(monkeypatch, tmp_path)
     run_main(monkeypatch, tmp_path, hour=10)
     code, mids, _ = run_main(monkeypatch, tmp_path, hour=11, unavailable=(TMFC_TODAY, TMFC_YDAY, '202611281800'))
     assert (code, mids) == (1, D4_TO_D9)
+
+
+# ---------------------------------------------------------------------------
+# Feature: 시도 결과(result.json) — 단기/중기 각각 API로 갱신했는지 기록
+# ---------------------------------------------------------------------------
+def read_result(tmp_path):
+    return json.loads((tmp_path / 'result.json').read_text())
+
+
+def test_result_json_both_fresh(monkeypatch, tmp_path):
+    run_main(monkeypatch, tmp_path, hour=10)
+    assert read_result(tmp_path) == {'short': True, 'mid': True, 'today': '20261130'}
+
+
+def test_result_json_short_only(monkeypatch, tmp_path):
+    run_main(monkeypatch, tmp_path, hour=10, unavailable=(TMFC_TODAY, TMFC_YDAY, '202611281800'))
+    assert read_result(tmp_path) == {'short': True, 'mid': False, 'today': '20261130'}
+
+
+def test_result_json_mid_only(monkeypatch, tmp_path):
+    code, _, _ = run_main(monkeypatch, tmp_path, hour=10, short_ok=False)
+    assert code == 1
+    assert read_result(tmp_path) == {'short': False, 'mid': True, 'today': '20261130'}
+
+
+def test_result_json_nothing_fresh(monkeypatch, tmp_path):
+    run_main(monkeypatch, tmp_path, hour=10, short_ok=False,
+             unavailable=(TMFC_TODAY, TMFC_YDAY, '202611281800'))
+    assert read_result(tmp_path) == {'short': False, 'mid': False, 'today': '20261130'}
+
+
+# ---------------------------------------------------------------------------
+# Feature: API 타임아웃 — 연결은 짧게(10초), 응답 대기는 길게(30초)
+# ---------------------------------------------------------------------------
+def test_fetch_api_uses_connect_10_read_30_timeout(monkeypatch):
+    seen = {}
+
+    class Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {'response': {'header': {'resultCode': '00'}}}
+
+    def fake_get(url, timeout):
+        seen['timeout'] = timeout
+        return Resp()
+
+    monkeypatch.setattr(uc.requests, 'get', fake_get)
+    assert uc.fetch_api('https://example.invalid/x?authKey=k') is not None
+    assert seen['timeout'] == (10, 30)
+
+
+# ---------------------------------------------------------------------------
+# Feature: 워크플로우가 시도 결과를 올바르게 연결한다 (정적 구조 검사)
+# ---------------------------------------------------------------------------
+WORKFLOW = os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'update.yml')
+
+
+def load_steps(job):
+    import yaml
+    with open(WORKFLOW, encoding='utf-8') as f:
+        wf = yaml.safe_load(f)
+    return {s['name']: s for s in wf['jobs'][job]['steps']}
+
+
+def test_workflow_marks_attempt_failed_only_when_nothing_refreshed():
+    steps = load_steps('fetch')
+    fail = steps['Fail attempt if nothing was refreshed']
+    assert "steps.result.outputs.any != 'true'" in fail['if']
+    assert 'exit 1' in fail['run']
+
+
+def test_workflow_uploads_attempt_when_anything_was_refreshed():
+    upload = load_steps('fetch')['Upload result (if anything was refreshed)']
+    assert "steps.result.outputs.any == 'true'" in upload['if']
+    assert 'weather.ics' in upload['with']['path'] and 'result.json' in upload['with']['path']
+
+
+def test_workflow_commit_job_merges_attempts_and_commits_only_when_fresh():
+    steps = load_steps('commit')
+    assert 'merge_attempts.py' in steps['Merge attempts by section']['run']
+    assert "steps.merge.outputs.any_fresh == 'true'" in steps['Commit and Push changes']['if']
+    assert "steps.merge.outputs.any_fresh != 'true'" in steps['Fail job if nothing was refreshed']['if']
+    warn = steps['Warn when a section stayed cached']
+    assert 'warning::' in warn['run']
+
+
+def test_workflow_runner_ip_is_validated_before_use_in_shell():
+    """외부 서비스가 돌려준 IP는 형식을 검증해야 report 생성 쉘에서 명령으로 해석되지 않는다."""
+    run = load_steps('fetch')['Log runner IP']['run']
+    assert 'grep -E' in run and 'unknown' in run
