@@ -1,0 +1,5 @@
+pytest
+requests
+pytz
+icalendar
+pyyaml

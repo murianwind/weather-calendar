@@ -64,13 +64,35 @@ jobs:
           TZ: Asia/Seoul
         run: python -u update_calendar.py
 
+      # 스크립트가 남긴 result.json(단기/중기 API 갱신 여부)을 읽습니다.
+      # 파일이 없으면(스크립트 중단 등) 둘 다 실패로 봅니다.
+      - name: Read attempt result
+        id: result
+        if: always()
+        run: |
+          short=false
+          mid=false
+          if [ -f result.json ]; then
+            short=$(jq -r '.short' result.json 2>/dev/null || echo false)
+            mid=$(jq -r '.mid' result.json 2>/dev/null || echo false)
+          fi
+          [ "$short" = "true" ] || short=false
+          [ "$mid" = "true" ] || mid=false
+          any=false
+          if [ "$short" = "true" ] || [ "$mid" = "true" ]; then any=true; fi
+          {
+            echo "short=$short"
+            echo "mid=$mid"
+            echo "any=$any"
+          } >> "$GITHUB_OUTPUT"
+
       # 성공/실패 여부와 상관없이, 이번 시도의 IP·결과를 리포트 파일로 남깁니다.
       - name: Write attempt report
         if: always()
         run: |
           mkdir -p report
           cat > "report/report-${{ matrix.attempt }}.json" << EOF
-          {"attempt": ${{ matrix.attempt }}, "ip": "${{ steps.getip.outputs.ip }}", "outcome": "${{ steps.run_script.outcome }}"}
+          {"attempt": ${{ matrix.attempt }}, "ip": "${{ steps.getip.outputs.ip }}", "outcome": "${{ steps.run_script.outcome }}", "short": ${{ steps.result.outputs.short }}, "mid": ${{ steps.result.outputs.mid }}}
           EOF
 
       - name: Upload attempt report
@@ -81,33 +103,58 @@ jobs:
           path: report/report-${{ matrix.attempt }}.json
           retention-days: 7
 
-      # API를 실제로 받아온(캐시 폴백이 아닌) 시도만 artifact로 올립니다.
-      - name: Upload result (only if API succeeded)
-        if: steps.run_script.outcome == 'success'
+      # 단기 또는 중기 중 하나라도 API로 갱신한 시도는 artifact로 올립니다(구간별 병합용).
+      - name: Upload result (if anything was refreshed)
+        if: steps.result.outputs.any == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: weather-ics-attempt-${{ matrix.attempt }}
-          path: weather.ics
+          path: |
+            weather.ics
+            result.json
           retention-days: 1
 
-  # fetch의 병렬 시도 중 성공한 게 하나라도 있으면 그걸로 커밋하고,
-  # 셋 다 실패했으면 기존 파일 그대로 두고(=변경 없음) 잡 실패로 표시합니다.
+      # 한쪽만 갱신된 시도는 초록으로 두고 경고만 남깁니다.
+      - name: Warn on partial refresh
+        if: steps.result.outputs.any == 'true' && (steps.result.outputs.short != 'true' || steps.result.outputs.mid != 'true')
+        run: |
+          echo "::warning::일부만 갱신됨 (단기=${{ steps.result.outputs.short }}, 중기=${{ steps.result.outputs.mid }}). 나머지는 캐시를 사용했습니다."
+
+      # 단기·중기 모두 갱신하지 못한 시도만 빨강으로 표시합니다.
+      - name: Fail attempt if nothing was refreshed
+        if: steps.result.outputs.any != 'true'
+        run: |
+          echo "::error::시도 ${{ matrix.attempt }}: 단기·중기 예보를 모두 갱신하지 못했습니다(캐시만 사용)."
+          exit 1
+
+  # 5개 시도의 결과를 구간별로 병합해 커밋합니다.
+  # - 단기는 단기를 갱신한 시도에서, 중기는 중기를 갱신한 시도에서 가져옵니다.
+  # - 한쪽 구간만 갱신됐으면 커밋은 초록 + 경고, 5개 모두 갱신 실패일 때만 빨강입니다.
   commit:
     needs: fetch
     if: always()
     runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Download any successful attempt
-        id: download
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: pip install icalendar
+
+      # 시도별로 폴더가 나뉘도록 merge-multiple 없이 받습니다.
+      - name: Download refreshed attempts
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: weather-ics-attempt-*
           path: attempts
-          merge-multiple: true
 
       - name: Download all attempt reports
         continue-on-error: true
@@ -117,53 +164,46 @@ jobs:
           path: reports
           merge-multiple: true
 
-      - name: Build IP success/failure summary
+      - name: Build attempt summary
         if: always()
         run: |
           {
-            echo "### 이번 실행 IP별 결과"
+            echo "### 이번 실행 시도별 결과"
             echo ""
-            echo "| Attempt | IP | 결과 |"
-            echo "|---|---|---|"
+            echo "| Attempt | IP | 단기 | 중기 | 결과 |"
+            echo "|---|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          success_count=0
-          total_count=0
+          icon() { [ "$1" = "true" ] && echo "✅" || echo "❌"; }
+          ok=0; partial=0; failed=0
           if [ -d reports ]; then
             for f in $(ls reports/report-*.json 2>/dev/null | sort -t- -k2 -n); do
               attempt=$(jq -r '.attempt' "$f")
               ip=$(jq -r '.ip' "$f")
-              outcome=$(jq -r '.outcome' "$f")
-              total_count=$((total_count + 1))
-              if [ "$outcome" = "success" ]; then
-                mark="✅ 성공"
-                success_count=$((success_count + 1))
+              short=$(jq -r '.short // false' "$f")
+              mid=$(jq -r '.mid // false' "$f")
+              if [ "$short" = "true" ] && [ "$mid" = "true" ]; then
+                mark="✅ 성공"; ok=$((ok + 1))
+              elif [ "$short" = "true" ] || [ "$mid" = "true" ]; then
+                mark="⚠️ 부분"; partial=$((partial + 1))
               else
-                mark="❌ 실패"
+                mark="❌ 실패"; failed=$((failed + 1))
               fi
-              echo "| $attempt | $ip | $mark |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| $attempt | $ip | $(icon "$short") | $(icon "$mid") | $mark |" >> "$GITHUB_STEP_SUMMARY"
             done
           fi
-          if [ "$total_count" -eq 0 ]; then
-            echo "| - | (리포트 없음) | - |" >> "$GITHUB_STEP_SUMMARY"
+          if [ $((ok + partial + failed)) -eq 0 ]; then
+            echo "| - | (리포트 없음) | - | - | - |" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "**${success_count} / ${total_count} 성공**" >> "$GITHUB_STEP_SUMMARY"
+          echo "**성공 ${ok} / 부분 ${partial} / 실패 ${failed}**" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Use a successful attempt if available
-        id: pick
-        run: |
-          if [ -f "attempts/weather.ics" ]; then
-            echo "성공한 시도를 찾았습니다. weather.ics를 교체합니다."
-            cp attempts/weather.ics weather.ics
-            echo "any_success=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "5번의 시도 모두 API 호출에 실패했습니다. 기존 weather.ics를 그대로 둡니다."
-            echo "any_success=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Merge attempts by section
+        id: merge
+        run: python merge_attempts.py attempts weather.ics
 
       - name: Commit and Push changes
-        if: steps.pick.outputs.any_success == 'true'
+        if: steps.merge.outputs.any_fresh == 'true'
         run: |
           KST_TIME=$(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M:%S')
           git config --global user.name "github-actions[bot]"
@@ -176,8 +216,14 @@ jobs:
             echo "No changes to commit"
           fi
 
-      - name: Fail job if every attempt fell back to cache
-        if: steps.pick.outputs.any_success == 'false'
+      - name: Warn when a section stayed cached
+        if: steps.merge.outputs.any_fresh == 'true' && (steps.merge.outputs.short_fresh != 'true' || steps.merge.outputs.mid_fresh != 'true')
         run: |
-          echo "::error::5번의 병렬 시도 모두 API 호출에 실패해서 캐시 데이터를 유지했습니다. 이 워크플로우 실행은 실패로 표시됩니다."
+          [ "${{ steps.merge.outputs.short_fresh }}" = "true" ] || echo "::warning::단기예보를 갱신한 시도가 없어 D+0~D+3은 캐시를 유지했습니다."
+          [ "${{ steps.merge.outputs.mid_fresh }}" = "true" ] || echo "::warning::중기예보를 갱신한 시도가 없어 D+4 이후는 캐시를 유지했습니다."
+
+      - name: Fail job if nothing was refreshed
+        if: steps.merge.outputs.any_fresh != 'true'
+        run: |
+          echo "::error::5번의 병렬 시도 모두 단기·중기 예보를 갱신하지 못해 캐시 데이터를 유지했습니다. 이 워크플로우 실행은 실패로 표시됩니다."
           exit 1
