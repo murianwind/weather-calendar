@@ -249,3 +249,9 @@ def test_workflow_commit_job_merges_attempts_and_commits_only_when_fresh():
     assert "steps.merge.outputs.any_fresh != 'true'" in steps['Fail job if nothing was refreshed']['if']
     warn = steps['Warn when a section stayed cached']
     assert 'warning::' in warn['run']
+
+
+def test_workflow_runner_ip_is_validated_before_use_in_shell():
+    """외부 서비스가 돌려준 IP는 형식을 검증해야 report 생성 쉘에서 명령으로 해석되지 않는다."""
+    run = load_steps('fetch')['Log runner IP']['run']
+    assert 'grep -E' in run and 'unknown' in run

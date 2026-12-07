@@ -47,6 +47,8 @@ jobs:
         continue-on-error: true
         run: |
           IP=$(curl -s --max-time 10 ifconfig.me || echo "unknown")
+          # 외부 응답이므로 IP 문자(숫자, 16진수, '.', ':')만 허용합니다.
+          echo "$IP" | grep -Eq '^[0-9a-fA-F.:]{3,45}$' || IP="unknown"
           echo "ip=$IP" >> "$GITHUB_OUTPUT"
           echo "[attempt ${{ matrix.attempt }}] Runner outbound IP: $IP"
 
