@@ -69,6 +69,20 @@ def test_load_attempts_skips_broken_result_and_sorts_by_number(tmp_path):
     assert [a['n'] for a in ma.load_attempts(str(tmp_path))] == [2, 5]
 
 
+def test_load_attempts_accepts_single_artifact_extracted_without_subdir(tmp_path):
+    # Given download-artifact가 하위 폴더 없이 attempts/ 바로 아래에 풀어 놓은 경우
+    (tmp_path / 'weather.ics').write_bytes(full_calendar('A'))
+    (tmp_path / 'result.json').write_text(json.dumps({'short': True, 'mid': False, 'today': f'{TODAY:%Y%m%d}'}))
+    [a] = ma.load_attempts(str(tmp_path))
+    assert (a['short'], a['mid'], a['today']) == (True, False, TODAY)
+
+
+def test_load_attempts_ignores_stray_files_next_to_attempt_dirs(tmp_path):
+    write_attempt(tmp_path, 1, True, True, full_calendar('A'))
+    (tmp_path / 'notes.txt').write_text('stray')
+    assert [a['n'] for a in ma.load_attempts(str(tmp_path))] == [1]
+
+
 # ---------------------------------------------------------------------------
 # Feature: 구간별 소스 선택 (단기는 단기 성공 시도에서, 중기는 중기 성공 시도에서)
 # ---------------------------------------------------------------------------

@@ -21,27 +21,42 @@ def _event_date(component):
     return value.date() if isinstance(value, datetime) else value
 
 
+def _read_attempt(path, n):
+    with open(os.path.join(path, 'result.json'), encoding='utf-8') as f:
+        result = json.load(f)
+    with open(os.path.join(path, 'weather.ics'), 'rb') as f:
+        ics = f.read()
+    return {
+        'n': n,
+        'short': bool(result['short']),
+        'mid': bool(result['mid']),
+        'today': datetime.strptime(result['today'], '%Y%m%d').date(),
+        'ics': ics,
+    }
+
+
 def load_attempts(attempts_dir):
-    """attempts_dir/weather-ics-attempt-N/{weather.ics,result.json}를 번호 순으로 읽는다."""
-    attempts = []
+    """attempts_dir/weather-ics-attempt-N/{weather.ics,result.json}를 번호 순으로 읽는다.
+
+    artifact가 하나뿐이어서 하위 폴더 없이 풀린 경우(attempts_dir/result.json)는 번호 0 하나로 읽는다.
+    """
     if not os.path.isdir(attempts_dir):
-        return attempts
-    for name in os.listdir(attempts_dir):
-        path = os.path.join(attempts_dir, name)
+        return []
+    if os.path.exists(os.path.join(attempts_dir, 'result.json')):
+        candidates = [(attempts_dir, None)]
+    else:
+        candidates = [
+            (os.path.join(attempts_dir, name), name)
+            for name in os.listdir(attempts_dir)
+            if os.path.isdir(os.path.join(attempts_dir, name))
+        ]
+    attempts = []
+    for path, name in candidates:
         try:
-            with open(os.path.join(path, 'result.json'), encoding='utf-8') as f:
-                result = json.load(f)
-            with open(os.path.join(path, 'weather.ics'), 'rb') as f:
-                ics = f.read()
-            attempts.append({
-                'n': int(name.rsplit('-', 1)[1]),
-                'short': bool(result['short']),
-                'mid': bool(result['mid']),
-                'today': datetime.strptime(result['today'], '%Y%m%d').date(),
-                'ics': ics,
-            })
+            number = 0 if name is None else int(name.rsplit('-', 1)[1])
+            attempts.append(_read_attempt(path, number))
         except (OSError, ValueError, KeyError, IndexError, TypeError):
-            print(f"[병합] {name}: 결과를 읽을 수 없어 건너뜁니다.")
+            print(f"[병합] {name or path}: 결과를 읽을 수 없어 건너뜁니다.")
     return sorted(attempts, key=lambda a: a['n'])
 
 
