@@ -1,0 +1,77 @@
+"""단기 예보(D+0~D+3) 이벤트 생성 시나리오 (BDD: Given / When / Then)."""
+import os
+import sys
+from datetime import datetime
+
+import pytz
+
+os.environ.setdefault('KMA_API_KEY', 'test-key')
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import update_calendar as uc  # noqa: E402
+
+KST = pytz.timezone('Asia/Seoul')
+NOW = KST.localize(datetime(2026, 11, 30, 10, 0))
+TODAY, SHORT_END = '20261130', '20261203'
+
+
+def items(date, hour, **cats):
+    return [{'fcstDate': date, 'fcstTime': f'{hour:02d}00', 'category': c, 'fcstValue': str(v)}
+            for c, v in cats.items()]
+
+
+def build(raw_items, now=NOW):
+    forecast_map = uc.parse_short_items(raw_items)
+    return uc.build_short_events(forecast_map, now, TODAY, SHORT_END, '주소', 'ts')
+
+
+def by_uid(events):
+    return {str(e['uid']): e for e in events}
+
+
+def test_parse_groups_items_by_date_time_and_category():
+    parsed = uc.parse_short_items(items('20261130', 9, TMP=3, SKY=1) + items('20261201', 0, TMP=5))
+    assert parsed == {'20261130': {'0900': {'TMP': '3', 'SKY': '1'}}, '20261201': {'0000': {'TMP': '5'}}}
+
+
+def test_summary_uses_min_max_and_noon_emoji():
+    raw = (items('20261130', 6, TMP=-2, SKY=4, PTY=0) + items('20261130', 12, TMP=7, SKY=1, PTY=0)
+           + items('20261130', 18, TMP=4, SKY=4, PTY=0))
+    ev = by_uid(build(raw))['20261130@short_summary']
+    assert str(ev['summary']) == '☀️ -2°C/7°C'
+
+
+def test_hours_before_now_are_excluded_from_description():
+    raw = items('20261130', 9, TMP=1, SKY=1, PTY=0) + items('20261130', 12, TMP=5, SKY=1, PTY=0)
+    desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
+    assert '[09시]' not in desc
+    assert '[10시]' in desc
+
+
+def test_missing_categories_carry_over_from_previous_hour():
+    # Given 12시에는 SKY/PTY 없이 TMP만 있음 / Then 직전 값(흐림)을 이어받음
+    raw = items('20261201', 0, TMP=3, SKY=4, PTY=0, REH=60, WSD=2.0, POP=0) + items('20261201', 1, TMP=2)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[01시] ☁️ 흐림 2°C (💧60% 🚩2.0m/s)' in desc
+
+
+def test_rain_probability_shown_only_when_precipitating():
+    raw = items('20261201', 0, TMP=3, SKY=4, PTY=1, REH=90, WSD=1.0, POP=70)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] 🌧️ 비 3°C (☔70% 💧90% 🚩1.0m/s)' in desc
+
+
+def test_days_outside_short_range_are_skipped():
+    raw = items('20261129', 12, TMP=1) + items('20261204', 12, TMP=1) + items('20261203', 12, TMP=1)
+    assert set(by_uid(build(raw))) == {'20261203@short_summary'}
+
+
+def test_day_without_future_hours_or_temperatures_is_skipped():
+    late = KST.localize(datetime(2026, 11, 30, 23, 30))  # 오늘 남은 시각 없음
+    past = items('20261130', 9, TMP=1, SKY=1, PTY=0)
+    no_tmp = items('20261201', 9, SKY=1)
+    assert build(past + no_tmp, now=late) == []
+
+
+def test_empty_forecast_builds_nothing():
+    assert build([]) == []

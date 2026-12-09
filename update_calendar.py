@@ -13,6 +13,7 @@ LOCATION_NAME = os.environ.get('LOCATION_NAME', '내 위치')
 REG_ID_TEMP = os.environ.get('REG_ID_TEMP', '11B10101')
 REG_ID_LAND = os.environ.get('REG_ID_LAND', '11B00000')
 API_KEY = os.environ['KMA_API_KEY']
+SEOUL_TZ = pytz.timezone('Asia/Seoul')
 
 # 중기예보 표시 범위(D+N). 18시 1회 발표라 낮에는 D+10이 없으므로 D+9로 고정.
 MID_START_OFFSET = 4
@@ -43,17 +44,21 @@ def get_mid_emoji(wf):
     if '맑음' in wf: return "☀️"
     return "☀️"
 
+def redact(text):
+    """로그에 찍히는 문자열에서 API 인증키를 가린다."""
+    return str(text).replace(API_KEY, '***')
+
 def fetch_api(url, retries=1, timeout=(10, 30)):
     # IP 차단성 문제라면 같은 러너 안에서 재시도해봐야 어차피 같은 IP라 소용없음.
     # 대신 워크플로우(matrix)에서 job 자체를 여러 러너로 병렬 실행해 다른 IP를 노림.
     # 그래서 재시도는 최소화하고(기본 1회), 연결 타임아웃은 짧게(10초) 잡아 막힌 경우 빨리 넘어간다.
     # 서버가 연결은 받았지만 응답이 느린 경우(ReadTimeout)가 잦아서 응답 대기만 30초로 둔다.
-    safe_url = url.split('&authKey=')[0] + '&authKey=***'
+    safe_url = redact(url)
     for attempt in range(1, retries + 1):
         try:
             res = requests.get(url, timeout=timeout)
             if res.status_code != 200:
-                print(f"[API FAIL] attempt={attempt}/{retries} status={res.status_code} url={safe_url} body={res.text[:300]}")
+                print(f"[API FAIL] attempt={attempt}/{retries} status={res.status_code} url={safe_url} body={redact(res.text[:300])}")
             else:
                 data = res.json()
                 result_code = data.get('response', {}).get('header', {}).get('resultCode')
@@ -62,7 +67,7 @@ def fetch_api(url, retries=1, timeout=(10, 30)):
                 result_msg = data.get('response', {}).get('header', {}).get('resultMsg')
                 print(f"[API FAIL] attempt={attempt}/{retries} resultCode={result_code} resultMsg={result_msg} url={safe_url}")
         except Exception as e:
-            print(f"[API EXCEPTION] attempt={attempt}/{retries} {type(e).__name__}: {e} url={safe_url}")
+            print(f"[API EXCEPTION] attempt={attempt}/{retries} {type(e).__name__}: {redact(e)} url={safe_url}")
 
     print(f"[API GIVEUP] {retries}회 시도 모두 실패 url={safe_url}")
     return None
@@ -78,6 +83,55 @@ def get_base_datetime(now):
         prev = effective_now - timedelta(days=1)
         return prev.strftime('%Y%m%d'), "2300"
 
+def parse_short_items(items):
+    """단기예보 item 목록을 {날짜: {시각: {카테고리: 값}}} 으로 묶는다."""
+    forecast_map = {}
+    for it in items:
+        day = forecast_map.setdefault(it['fcstDate'], {})
+        day.setdefault(it['fcstTime'], {})[it['category']] = it['fcstValue']
+    return forecast_map
+
+def build_short_events(forecast_map, now, today_str, short_end_str, location, update_ts):
+    """D+0~D+3 날짜별 시간별 상세 이벤트 목록. 값이 빠진 시각은 직전 값을 이어받는다."""
+    events = []
+    carried = {'TMP': '15', 'SKY': '1', 'PTY': '0', 'REH': '50', 'WSD': '1.0', 'POP': '0'}
+    for d_str in sorted(forecast_map):
+        if d_str < today_str or d_str > short_end_str:
+            continue
+        day_data = forecast_map[d_str]
+        tmps = [float(day_data[t]['TMP']) for t in day_data if 'TMP' in day_data[t]]
+        if not tmps:
+            continue
+        rep_t = '1200' if '1200' in day_data else sorted(day_data)[0]
+        rep_emoji, _ = get_weather_info(
+            day_data[rep_t].get('SKY', carried['SKY']),
+            day_data[rep_t].get('PTY', carried['PTY'])
+        )
+        desc = []
+        for h in range(24):
+            t_str = f"{h:02d}00"
+            event_time = SEOUL_TZ.localize(datetime.strptime(f"{d_str}{t_str}", '%Y%m%d%H%M'))
+            carried.update({c: v for c, v in day_data.get(t_str, {}).items() if c in carried})
+            if event_time < now:
+                continue
+            emoji, wf_str = get_weather_info(carried['SKY'], carried['PTY'])
+            details = [f"☔{carried['POP']}%"] if carried['PTY'] != '0' else []
+            details += [f"💧{carried['REH']}%", f"🚩{carried['WSD']}m/s"]
+            desc.append(f"[{t_str[:2]}시] {emoji} {wf_str} {carried['TMP']}°C ({' '.join(details)})")
+        if not desc:
+            continue
+        day = datetime.strptime(d_str, '%Y%m%d').date()
+        event = Event()
+        event.add('summary', f"{rep_emoji} {int(min(tmps))}°C/{int(max(tmps))}°C")
+        event.add('location', location)
+        desc.append(f"\n최종 업데이트: {update_ts} (KST)")
+        event.add('description', "\n".join(desc))
+        event.add('dtstart', day)
+        event.add('dtend', day + timedelta(days=1))
+        event.add('uid', f"{d_str}@short_summary")
+        events.append(event)
+    return events
+
 def get_tmfc_candidates(now):
     """중기예보는 매일 18시 1회 발표(2026-11-27~). 최신 발표 -> 직전 발표 순서."""
     effective_now = now - timedelta(minutes=30)
@@ -85,6 +139,13 @@ def get_tmfc_candidates(now):
     if effective_now < latest:
         latest -= timedelta(days=1)
     return [latest, latest - timedelta(days=1)]
+
+def _val(value, suffix=''):
+    """값이 없으면 '-', 있으면 값+단위."""
+    return '-' if value is None else f"{value}{suffix}"
+
+def _mid_line(label, wf, rn):
+    return f"[{label}] {get_mid_emoji(wf)} {_val(wf)} (☔{_val(rn, '%')})"
 
 def build_mid_event(cur_dt, tm_fc_dt, t_items, l_items, location, update_ts):
     """발표일(tm_fc_dt) 기준 field(N일 후)로 cur_dt의 중기 이벤트를 만든다. 필드가 없으면 None."""
@@ -100,14 +161,11 @@ def build_mid_event(cur_dt, tm_fc_dt, t_items, l_items, location, update_ts):
         wf_pm = l_items.get(f'wf{field_i}Pm')
         rn_am = l_items.get(f'rnSt{field_i}Am')
         rn_pm = l_items.get(f'rnSt{field_i}Pm')
-        mid_desc = [
-            f"[오전] {get_mid_emoji(wf_am)} {wf_am} (☔{rn_am}%)",
-            f"[오후] {get_mid_emoji(wf_pm)} {wf_pm} (☔{rn_pm}%)",
-        ]
+        mid_desc = [_mid_line('오전', wf_am, rn_am), _mid_line('오후', wf_pm, rn_pm)]
     else:
         wf_val = l_items.get(f'wf{field_i}')
         rn_st = l_items.get(f'rnSt{field_i}')
-        mid_desc = [f"[종일] {get_mid_emoji(wf_val)} {wf_val} (☔{rn_st}%)"]
+        mid_desc = [_mid_line('종일', wf_val, rn_st)]
     mid_desc.append(f"\n최종 업데이트: {update_ts} (KST)")
 
     event = Event()
@@ -154,8 +212,9 @@ def load_cached_events(ics_path):
                     if hasattr(d, 'strftime'):
                         d_str = d.strftime('%Y%m%d')
                         cache[d_str] = component.to_ical()
-    except:
-        pass
+    except Exception as e:
+        print(f"[캐시] {ics_path} 읽기 실패 -> 빈 캐시로 진행: {type(e).__name__}: {e}")
+        return {}
     return cache
 
 def event_from_cache(raw_ical):
@@ -166,13 +225,12 @@ def event_from_cache(raw_ical):
         for component in cal.walk():
             if component.name == 'VEVENT':
                 return component
-    except:
-        pass
+    except Exception as e:
+        print(f"[캐시] 이벤트 파싱 실패 -> 건너뜀: {type(e).__name__}: {e}")
     return None
 
 def main():
-    seoul_tz = pytz.timezone('Asia/Seoul')
-    now = datetime.now(seoul_tz)
+    now = datetime.now(SEOUL_TZ)
     today_str = now.strftime('%Y%m%d')
     update_ts = now.strftime('%Y-%m-%d %H:%M:%S')
 
@@ -199,59 +257,15 @@ def main():
         f"?dataType=JSON&base_date={base_date}&base_time={base_time}"
         f"&nx={NX}&ny={NY}&numOfRows=1000&authKey={API_KEY}"
     )
-    forecast_map = {}
     short_res = fetch_api(url_short)
     if short_res is None:
         print(f"[단기예보] API 실패 (base_date={base_date}, base_time={base_time}) -> 캐시 재사용 예정")
         api_fallback_occurred = True
-    if short_res and 'body' in short_res['response']:
-        for it in short_res['response']['body']['items']['item']:
-            d, t, cat, val = it['fcstDate'], it['fcstTime'], it['category'], it['fcstValue']
-            if d not in forecast_map: forecast_map[d] = {}
-            if t not in forecast_map[d]: forecast_map[d][t] = {}
-            forecast_map[d][t][cat] = val
-
-    cache = {'TMP': '15', 'SKY': '1', 'PTY': '0', 'REH': '50', 'WSD': '1.0', 'POP': '0'}
-    for d_str in sorted(forecast_map.keys()):
-        if d_str < today_str or d_str > short_end_str:
-            continue
-        day_data = forecast_map[d_str]
-        tmps = [float(day_data[t]['TMP']) for t in day_data if 'TMP' in day_data[t]]
-        if not tmps: continue
-        t_min, t_max = int(min(tmps)), int(max(tmps))
-        rep_t = '1200' if '1200' in day_data else sorted(day_data.keys())[0]
-        rep_emoji, _ = get_weather_info(
-            day_data[rep_t].get('SKY', cache['SKY']),
-            day_data[rep_t].get('PTY', cache['PTY'])
-        )
-        desc = []
-        has_future_data = False
-        for h in range(24):
-            t_str = f"{h:02d}00"
-            event_time = seoul_tz.localize(datetime.strptime(f"{d_str}{t_str}", '%Y%m%d%H%M'))
-            if t_str in day_data:
-                for cat in cache.keys():
-                    if cat in day_data[t_str]: cache[cat] = day_data[t_str][cat]
-            if event_time >= now:
-                emoji, wf_str = get_weather_info(cache['SKY'], cache['PTY'])
-                details = []
-                if cache['PTY'] != '0':
-                    details.append(f"☔{cache['POP']}%")
-                details.append(f"💧{cache['REH']}%")
-                details.append(f"🚩{cache['WSD']}m/s")
-                desc.append(f"[{t_str[:2]}시] {emoji} {wf_str} {cache['TMP']}°C ({' '.join(details)})")
-                has_future_data = True
-        if not has_future_data: continue
-        event = Event()
-        event.add('summary', f"{rep_emoji} {t_min}°C/{t_max}°C")
-        event.add('location', LOCATION_NAME)
-        desc.append(f"\n최종 업데이트: {update_ts} (KST)")
-        event.add('description', "\n".join(desc))
-        event.add('dtstart', datetime.strptime(d_str, '%Y%m%d').date())
-        event.add('dtend', datetime.strptime(d_str, '%Y%m%d').date() + timedelta(days=1))
-        event.add('uid', f"{d_str}@short_summary")
+    forecast_map = parse_short_items(short_res['response']['body']['items']['item']) \
+        if short_res and 'body' in short_res['response'] else {}
+    for event in build_short_events(forecast_map, now, today_str, short_end_str, LOCATION_NAME, update_ts):
         cal.add_component(event)
-        processed_dates.add(d_str)
+        processed_dates.add(str(event['uid'])[:8])
 
     # 단기 API 실패시 D+0~D+3 캐시 재사용
     for delta in range(4):
