@@ -6,12 +6,9 @@ SUMMARY:☁️ 5°C/6°C
 DTSTART;VALUE=DATE:20261209
 DTEND;VALUE=DATE:20261210
 UID:20261209@short_summary
-DESCRIPTION:[18시] ☁️ 흐림 6°C (💧75% 🚩3.2m/s)\n[19시] 🌧
- ️ 비 5°C (☔60% 💧75% 🚩3.4m/s)\n[20시] 🌧️ 비 5°C (☔60%
-  💧75% 🚩3.2m/s)\n[21시] 🌧️ 비 5°C (☔60% 💧80% 🚩3.3m/s)
- \n[22시] 🌧️ 비 5°C (☔60% 💧80% 🚩3m/s)\n[23시] 🌧️ 비 
- 5°C (☔60% 💧80% 🚩2.9m/s)\n\n최종 업데이트: 2026-12-09 17:15:
- 11 (KST)
+DESCRIPTION:[21시] 🌧️ 비 5°C (☔60% 💧80% 🚩3.3m/s)\n[22시] 
+ 🌧️ 비 5°C (☔60% 💧80% 🚩3m/s)\n[23시] 🌧️ 비 5°C (☔6
+ 0% 💧80% 🚩2.9m/s)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
@@ -36,8 +33,8 @@ DESCRIPTION:[00시] 🌧️ 비 5°C (☔60% 💧85% 🚩2.8m/s)\n[01시]
  m/s)\n[19시] 🌧️ 비 5°C (☔60% 💧90% 🚩1.3m/s)\n[20시] ☁️
   흐림 5°C (💧90% 🚩1.2m/s)\n[21시] ☁️ 흐림 5°C (💧90% 
  🚩1.2m/s)\n[22시] ☁️ 흐림 5°C (💧90% 🚩0.9m/s)\n[23시] ☁
- ️ 흐림 5°C (💧90% 🚩1.1m/s)\n\n최종 업데이트: 2026-12-09 17
- :15:11 (KST)
+ ️ 흐림 5°C (💧90% 🚩1.1m/s)\n\n최종 업데이트: 2026-12-09 20
+ :02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
@@ -61,7 +58,7 @@ DESCRIPTION:[00시] ☁️ 흐림 4°C (💧90% 🚩1m/s)\n[01시] ☁️
  시] ☀️ 맑음 4°C (💧80% 🚩1.4m/s)\n[20시] ☀️ 맑음 3°C (
  💧80% 🚩1.3m/s)\n[21시] ☀️ 맑음 3°C (💧85% 🚩1.3m/s)\n[22
  시] ☀️ 맑음 2°C (💧85% 🚩1.3m/s)\n[23시] ☀️ 맑음 1°C (
- 💧85% 🚩1.3m/s)\n\n최종 업데이트: 2026-12-09 17:15:11 (KST)
+ 💧85% 🚩1.3m/s)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
@@ -85,7 +82,7 @@ DESCRIPTION:[00시] ☀️ 맑음 1°C (💧85% 🚩1.1m/s)\n[01시] ☀
  름많음 3°C (💧75% 🚩1m/s)\n[20시] ⛅ 구름많음 2°C (💧75% 
  🚩0.9m/s)\n[21시] ⛅ 구름많음 2°C (💧80% 🚩0.9m/s)\n[22시] 
  ☀️ 맑음 1°C (💧80% 🚩1m/s)\n[23시] ☀️ 맑음 1°C (💧80%
-  🚩1m/s)\n\n최종 업데이트: 2026-12-09 17:15:11 (KST)
+  🚩1m/s)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
@@ -98,48 +95,48 @@ DESCRIPTION:[오전] ☁️ 흐림 (☔10%)\n[오후] ☁️ 흐림 (☔10
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
-SUMMARY:☀️ 0/6°C
+SUMMARY:☁️ 1/8°C
 DTSTART;VALUE=DATE:20261214
 DTEND;VALUE=DATE:20261215
 UID:20261214@mid
-DESCRIPTION:[오전] ☀️ 맑음 (☔10%)\n[오후] ☀️ 맑음 (☔10
- %)\n\n최종 업데이트: 2026-12-09 17:15:11 (KST)
+DESCRIPTION:[오전] ☁️ 흐림 (☔10%)\n[오후] ☁️ 흐림 (☔10
+ %)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
-SUMMARY:☀️ -2/7°C
+SUMMARY:☁️ 0/8°C
 DTSTART;VALUE=DATE:20261215
 DTEND;VALUE=DATE:20261216
 UID:20261215@mid
-DESCRIPTION:[오전] ☀️ 맑음 (☔10%)\n[오후] ☀️ 맑음 (☔10
- %)\n\n최종 업데이트: 2026-12-09 17:15:11 (KST)
+DESCRIPTION:[오전] ☀️ 맑음 (☔10%)\n[오후] ☁️ 흐림 (☔10
+ %)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
-SUMMARY:☁️ -1/7°C
+SUMMARY:🌧️ 0/9°C
 DTSTART;VALUE=DATE:20261216
 DTEND;VALUE=DATE:20261217
 UID:20261216@mid
-DESCRIPTION:[종일] ☁️ 흐림 (☔30%)\n\n최종 업데이트: 2026-1
- 2-09 17:15:11 (KST)
+DESCRIPTION:[오전] ☁️ 흐림 (☔10%)\n[오후] 🌧️ 흐리고 
+ 한때 비 (☔60%)\n\n최종 업데이트: 2026-12-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
-SUMMARY:☁️ 1/7°C
+SUMMARY:☁️ 3/8°C
 DTSTART;VALUE=DATE:20261217
 DTEND;VALUE=DATE:20261218
 UID:20261217@mid
 DESCRIPTION:[종일] ☁️ 흐림 (☔30%)\n\n최종 업데이트: 2026-1
- 2-09 17:15:11 (KST)
+ 2-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 BEGIN:VEVENT
-SUMMARY:☀️ -1/6°C
+SUMMARY:☀️ 0/6°C
 DTSTART;VALUE=DATE:20261218
 DTEND;VALUE=DATE:20261219
 UID:20261218@mid
 DESCRIPTION:[종일] ☀️ 맑음 (☔10%)\n\n최종 업데이트: 2026-1
- 2-09 17:15:11 (KST)
+ 2-09 20:02:05 (KST)
 LOCATION:신내2동
 END:VEVENT
 END:VCALENDAR
