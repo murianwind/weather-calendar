@@ -15,8 +15,11 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
+
+# 실행이 겹치면 commit 잡의 push가 충돌하므로 순서대로 실행합니다(진행 중인 실행은 취소하지 않음).
+concurrency:
+  group: update-weather
+  cancel-in-progress: false
 
 jobs:
   # 여러 러너에서 동시에 시도합니다. 러너마다 다른 IP를 배정받기 때문에,
@@ -40,7 +43,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install dependencies
-        run: pip install requests pytz icalendar
+        run: pip install -r requirements.txt
 
       - name: Log runner IP
         id: getip
@@ -148,7 +151,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install dependencies
-        run: pip install icalendar
+        run: pip install -r requirements.txt
 
       # 시도별로 폴더가 나뉘도록 merge-multiple 없이 받습니다.
       - name: Download refreshed attempts

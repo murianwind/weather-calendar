@@ -1,0 +1,3 @@
+requests==2.34.2
+pytz==2026.6
+icalendar==7.3.2
