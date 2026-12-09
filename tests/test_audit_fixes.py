@@ -127,3 +127,54 @@ def test_workflow_installs_from_requirements_file():
     for job in ('fetch', 'commit'):
         install = next(s for s in _workflow()['jobs'][job]['steps'] if s['name'] == 'Install dependencies')
         assert 'pip install -r requirements.txt' in install['run']
+
+
+# ---------------------------------------------------------------------------
+# Feature: redact는 빈 키·인코딩된 키에도 안전하다 (리뷰 8f9e332)
+# ---------------------------------------------------------------------------
+def test_redact_with_empty_key_leaves_text_unchanged(monkeypatch):
+    monkeypatch.setattr(uc, 'API_KEY', '')
+    assert uc.redact('abc') == 'abc'
+
+
+def test_encoded_key_in_exception_message_is_not_printed(monkeypatch, capsys):
+    key = 'a+b c=d/e'
+    monkeypatch.setattr(uc, 'API_KEY', key)
+
+    def boom(url, timeout):
+        raise requests.exceptions.ConnectTimeout("Max retries exceeded with url: /x?authKey=a+b%20c=d/e&z=1")
+    monkeypatch.setattr(uc.requests, 'get', boom)
+    uc.fetch_api(f"https://h/x?authKey={key}&z=1")
+    out = capsys.readouterr().out
+    assert 'b%20c' not in out and key not in out
+    assert 'z=1' in out  # 키 외의 정보는 남는다
+
+
+# ---------------------------------------------------------------------------
+# Feature: 형식이 어긋난 단기 응답은 실패로 보고 캐시로 대체한다 (리뷰 8f9e332)
+# ---------------------------------------------------------------------------
+def test_extract_short_items_returns_none_for_malformed_response(capsys):
+    assert uc.extract_short_items({'response': {'body': {}}}) is None
+    assert uc.extract_short_items(None) is None
+    assert uc.extract_short_items({'response': {'body': {'items': {'item': [1]}}}}) == [1]
+    assert '[단기예보]' in capsys.readouterr().out
+
+
+def test_main_treats_malformed_short_response_as_failure(monkeypatch, tmp_path):
+    import json
+    from datetime import datetime
+    import pytz
+    kst = pytz.timezone('Asia/Seoul')
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return kst.localize(datetime(2026, 11, 30, 10, 0))
+
+    monkeypatch.setattr(uc, 'datetime', FakeDT)
+    monkeypatch.setattr(uc, 'fetch_api', lambda url: {'response': {'body': {}}} if 'tmFc=' not in url else None)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        uc.main()
+    assert exit_info.value.code == 1
+    assert json.loads((tmp_path / 'result.json').read_text())['short'] is False

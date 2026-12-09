@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import requests
 import pytz
@@ -44,9 +45,16 @@ def get_mid_emoji(wf):
     if '맑음' in wf: return "☀️"
     return "☀️"
 
+_AUTHKEY_PARAM = re.compile(r"(authKey=)[^&\s'\"]+")
+
 def redact(text):
-    """로그에 찍히는 문자열에서 API 인증키를 가린다."""
-    return str(text).replace(API_KEY, '***')
+    """로그에 찍히는 문자열에서 API 인증키를 가린다.
+
+    requests가 URL을 재인코딩해 예외 메시지에 넣어도 가려지도록 authKey 파라미터 값을 패턴으로 가리고,
+    키 원문이 다른 곳에 있으면 그것도 가린다. 키가 비어 있으면 원문 치환은 하지 않는다.
+    """
+    text = _AUTHKEY_PARAM.sub(r"\1***", str(text))
+    return text.replace(API_KEY, '***') if API_KEY else text
 
 def fetch_api(url, retries=1, timeout=(10, 30)):
     # IP 차단성 문제라면 같은 러너 안에서 재시도해봐야 어차피 같은 IP라 소용없음.
@@ -82,6 +90,16 @@ def get_base_datetime(now):
     else:
         prev = effective_now - timedelta(days=1)
         return prev.strftime('%Y%m%d'), "2300"
+
+def extract_short_items(short_res):
+    """단기예보 응답에서 item 목록을 꺼낸다. 응답이 없거나 형식이 어긋나면 None."""
+    if short_res is None:
+        return None
+    try:
+        return short_res['response']['body']['items']['item']
+    except (KeyError, TypeError) as e:
+        print(f"[단기예보] 응답 형식 오류: {type(e).__name__}: {e}")
+        return None
 
 def parse_short_items(items):
     """단기예보 item 목록을 {날짜: {시각: {카테고리: 값}}} 으로 묶는다."""
@@ -257,12 +275,11 @@ def main():
         f"?dataType=JSON&base_date={base_date}&base_time={base_time}"
         f"&nx={NX}&ny={NY}&numOfRows=1000&authKey={API_KEY}"
     )
-    short_res = fetch_api(url_short)
-    if short_res is None:
+    short_items = extract_short_items(fetch_api(url_short))
+    if short_items is None:
         print(f"[단기예보] API 실패 (base_date={base_date}, base_time={base_time}) -> 캐시 재사용 예정")
         api_fallback_occurred = True
-    forecast_map = parse_short_items(short_res['response']['body']['items']['item']) \
-        if short_res and 'body' in short_res['response'] else {}
+    forecast_map = parse_short_items(short_items or [])
     for event in build_short_events(forecast_map, now, today_str, short_end_str, LOCATION_NAME, update_ts):
         cal.add_component(event)
         processed_dates.add(str(event['uid'])[:8])
@@ -307,7 +324,7 @@ def main():
         f.write(cal.to_ical())
     # 워크플로우가 시도 결과를 구간별로 병합할 수 있도록 단기/중기 API 갱신 여부를 남긴다.
     with open('result.json', 'w', encoding='utf-8') as f:
-        json.dump({'short': short_res is not None, 'mid': release is not None, 'today': today_str}, f)
+        json.dump({'short': short_items is not None, 'mid': release is not None, 'today': today_str}, f)
 
     if api_fallback_occurred:
         print("[결과] 일부 예보를 API에서 못 받아 캐시로 대체했습니다 (fallback 발생).")

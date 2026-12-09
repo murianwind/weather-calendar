@@ -75,3 +75,11 @@ def test_day_without_future_hours_or_temperatures_is_skipped():
 
 def test_empty_forecast_builds_nothing():
     assert build([]) == []
+
+
+def test_values_carry_over_across_midnight():
+    # Given D+0 마지막 시각(23시)이 흐림 / When D+1 00시에 SKY가 없음 / Then 전날 값을 이어받음
+    raw = (items('20261130', 23, TMP=3, SKY=4, PTY=0, REH=70, WSD=1.5, POP=0)
+           + items('20261201', 0, TMP=2) + items('20261201', 12, TMP=6, SKY=4, PTY=0))
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in desc
