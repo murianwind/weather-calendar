@@ -25,8 +25,12 @@ jobs:
   # 여러 러너에서 동시에 시도합니다. 러너마다 다른 IP를 배정받기 때문에,
   # 특정 IP 대역이 KMA API허브 쪽에서 막혀있어도 병렬 시도 중 하나는
   # 안 막힌 IP를 받을 확률이 올라갑니다. (같은 authKey, 추가 인프라 불필요)
+  #
+  # 시도 하나가 실패해도 실행 전체는 실패로 남기지 않습니다(continue-on-error).
+  # 시도별 빨간 표시와 commit summary 표는 그대로 보이고, 실행의 성공·실패는 commit 잡이 정합니다.
   fetch:
     runs-on: ubuntu-latest
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -135,6 +139,7 @@ jobs:
   # 5개 시도의 결과를 구간별로 병합해 커밋합니다.
   # - 단기는 단기를 갱신한 시도에서, 중기는 중기를 갱신한 시도에서 가져옵니다.
   # - 한쪽 구간만 갱신됐으면 커밋은 초록 + 경고, 5개 모두 갱신 실패일 때만 빨강입니다.
+  # - 실행 전체의 결과는 이 잡이 정합니다(병합·push가 실패하거나 갱신된 시도가 없으면 실패).
   commit:
     needs: fetch
     if: always()

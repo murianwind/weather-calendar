@@ -222,17 +222,43 @@ def test_fetch_api_uses_connect_10_read_30_timeout(monkeypatch):
 WORKFLOW = os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'update.yml')
 
 
-def load_steps(job):
+def load_workflow():
     import yaml
     with open(WORKFLOW, encoding='utf-8') as f:
-        wf = yaml.safe_load(f)
-    return {s['name']: s for s in wf['jobs'][job]['steps']}
+        return yaml.safe_load(f)
+
+
+def load_steps(job):
+    return {s['name']: s for s in load_workflow()['jobs'][job]['steps']}
 
 
 def test_workflow_marks_attempt_failed_only_when_nothing_refreshed():
     steps = load_steps('fetch')
     fail = steps['Fail attempt if nothing was refreshed']
     assert "steps.result.outputs.any != 'true'" in fail['if']
+    assert 'exit 1' in fail['run']
+
+
+def test_workflow_failed_fetch_attempt_does_not_fail_the_run():
+    """Given 5개 시도 중 일부가 실패해도 / When 실행 결론을 정할 때 / Then fetch 잡은 실행을 실패시키지 않는다."""
+    fetch = load_workflow()['jobs']['fetch']
+    assert fetch.get('continue-on-error') is True
+
+
+def test_workflow_commit_job_decides_the_run_result():
+    """Then 실행의 성공·실패는 commit 잡이 정한다: commit 잡은 실패를 삼키지 않고, fetch 결과와 상관없이 돈다."""
+    commit = load_workflow()['jobs']['commit']
+    assert commit['if'] == 'always()'
+    assert 'continue-on-error' not in commit
+    for step in commit['steps']:
+        if step['name'] in ('Merge attempts by section', 'Commit and Push changes', 'Fail job if nothing was refreshed'):
+            assert 'continue-on-error' not in step
+
+
+def test_workflow_run_fails_when_no_attempt_refreshed_anything():
+    """Given 5개 시도가 모두 실패해 커밋할 것이 없으면 / Then 실행은 실패로 남는다."""
+    fail = load_steps('commit')['Fail job if nothing was refreshed']
+    assert "steps.merge.outputs.any_fresh != 'true'" in fail['if']
     assert 'exit 1' in fail['run']
 
 
