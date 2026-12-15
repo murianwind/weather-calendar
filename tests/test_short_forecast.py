@@ -102,3 +102,28 @@ def test_missing_values_without_previous_value_show_dash():
     desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
     assert '[00시] 🌡️ 정보없음 3°C (💧- 🚩-)' in desc
     assert '[01시] ☀️ 맑음 3°C (💧55% 🚩1.2m/s)' in desc
+
+
+def test_clear_sky_without_known_precipitation_shows_sky_and_hides_rain_probability():
+    # Given SKY=맑음만 있고 이어받을 PTY도 없음 / When 이벤트를 만듦
+    # Then 하늘 상태(맑음)로 표시하고, 강수 형태를 모르니 강수확률은 안 보임
+    raw = items('20261201', 0, TMP=3, SKY=1, REH=40, WSD=1.0, POP=20)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] ☀️ 맑음 3°C (💧40% 🚩1.0m/s)' in desc
+
+
+def test_precipitation_without_probability_shows_dash():
+    # Given 비(PTY=1)인데 강수확률(POP)은 이어받을 값도 없음 / When 이벤트를 만듦 / Then ☔-
+    raw = items('20261201', 0, TMP=3, SKY=4, PTY=1, REH=90, WSD=1.0)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] 🌧️ 비 3°C (☔- 💧90% 🚩1.0m/s)' in desc
+
+
+def test_day_without_temperature_builds_no_event_and_next_day_starts_fresh():
+    # Given 오늘은 기온 없이 하늘 상태만 있고, 내일 00시부터 값이 있음
+    # When 이벤트를 만듦 / Then 오늘 이벤트는 없고, 내일 00시 줄은 내일 값으로 표시
+    raw = (items('20261130', 12, SKY=1)
+           + items('20261201', 0, TMP=2, SKY=4, PTY=0, REH=70, WSD=1.5))
+    events = by_uid(build(raw))
+    assert '20261130@short_summary' not in events
+    assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in str(events['20261201@short_summary']['description'])
