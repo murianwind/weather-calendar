@@ -42,14 +42,19 @@ def test_surrounding_whitespace_is_trimmed(monkeypatch):
     assert uc.env_or_default('WC_TEST_SETTING', 'fallback') == '11H20201'
 
 
-def _import_config(env_overrides):
-    """주어진 환경으로 update_calendar를 새 프로세스에서 import해 설정 값을 돌려준다."""
+def _run_import(env_overrides):
+    """주어진 환경으로 update_calendar를 새 프로세스에서 import하고 설정 값을 출력한 결과."""
     env = {k: v for k, v in os.environ.items() if k not in CONFIG_NAMES}
     env.update(KMA_API_KEY='test-key', **env_overrides)
     code = ('import update_calendar as uc; '
             'print(repr((uc.NX, uc.NY, uc.LOCATION_NAME, uc.REG_ID_TEMP, uc.REG_ID_LAND)))')
-    out = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
-                         capture_output=True, text=True, check=True)
+    return subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
+                          capture_output=True, text=True)
+
+
+def _import_config(env_overrides):
+    out = _run_import(env_overrides)
+    assert out.returncode == 0, out.stderr
     return dict(zip(DEFAULTS, ast.literal_eval(out.stdout)))
 
 
@@ -65,3 +70,11 @@ def test_registered_secrets_override_defaults():
                              'REG_ID_TEMP': '11H20201', 'REG_ID_LAND': '11H20000'})
     assert config == {'NX': 98, 'NY': 76, 'LOCATION_NAME': '부산',
                       'REG_ID_TEMP': '11H20201', 'REG_ID_LAND': '11H20000'}
+
+
+def test_non_numeric_coordinate_stops_at_import():
+    # Given 좌표에 숫자가 아닌 값이 등록됨 / When import
+    # Then 기본 좌표로 바꾸지 않고 ValueError로 멈춤(엉뚱한 지역 예보를 막기 위해)
+    out = _run_import({'KMA_NX': 'abc'})
+    assert out.returncode != 0
+    assert 'ValueError' in out.stderr
