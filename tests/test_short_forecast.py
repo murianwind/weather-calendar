@@ -136,3 +136,11 @@ def test_past_hour_values_carry_into_first_future_hour():
     desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
     assert '[09시]' not in desc
     assert '[10시] ☁️ 흐림 1°C (💧80% 🚩0.5m/s)' in desc
+
+
+def test_summary_emoji_is_unknown_without_sky_or_precipitation():
+    # Given 대표 시각(12시)에 SKY·PTY가 없고 이어받을 값도 없음 / When 이벤트를 만듦
+    # Then 요약 제목은 맑음(☀️)을 지어내지 않고 🌡️로 표시
+    raw = items('20261130', 12, TMP=7)
+    ev = by_uid(build(raw))['20261130@short_summary']
+    assert str(ev['summary']) == '🌡️ 7°C/7°C'
