@@ -8,11 +8,19 @@ from datetime import datetime, timedelta
 from icalendar import Calendar, Event
 
 # --- [1. 설정] ---
-NX = int(os.environ.get('KMA_NX', 60))
-NY = int(os.environ.get('KMA_NY', 127))
-LOCATION_NAME = os.environ.get('LOCATION_NAME', '내 위치')
-REG_ID_TEMP = os.environ.get('REG_ID_TEMP', '11B10101')
-REG_ID_LAND = os.environ.get('REG_ID_LAND', '11B00000')
+def env_or_default(name, default):
+    """환경변수 값. 없거나 비어 있으면(공백만 있어도) 기본값.
+
+    워크플로는 시크릿을 등록하지 않아도 env에 빈 문자열을 넣으므로 os.environ.get의 기본값이 쓰이지 않는다.
+    """
+    value = os.environ.get(name, '')
+    return value if value.strip() else default
+
+NX = int(env_or_default('KMA_NX', 60))
+NY = int(env_or_default('KMA_NY', 127))
+LOCATION_NAME = env_or_default('LOCATION_NAME', '내 위치')
+REG_ID_TEMP = env_or_default('REG_ID_TEMP', '11B10101')
+REG_ID_LAND = env_or_default('REG_ID_LAND', '11B00000')
 API_KEY = os.environ['KMA_API_KEY']
 SEOUL_TZ = pytz.timezone('Asia/Seoul')
 
