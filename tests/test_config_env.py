@@ -36,6 +36,12 @@ def test_set_env_value_is_used_as_is(monkeypatch):
     assert uc.env_or_default('WC_TEST_SETTING', 'fallback') == '11H20201'
 
 
+def test_surrounding_whitespace_is_trimmed(monkeypatch):
+    # Given 시크릿을 붙여넣다 앞뒤에 공백이 들어감 / When 읽음 / Then 공백을 뺀 값
+    monkeypatch.setenv('WC_TEST_SETTING', ' 11H20201 ')
+    assert uc.env_or_default('WC_TEST_SETTING', 'fallback') == '11H20201'
+
+
 def _import_config(env_overrides):
     """주어진 환경으로 update_calendar를 새 프로세스에서 import해 설정 값을 돌려준다."""
     env = {k: v for k, v in os.environ.items() if k not in CONFIG_NAMES}

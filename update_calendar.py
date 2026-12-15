@@ -9,12 +9,12 @@ from icalendar import Calendar, Event
 
 # --- [1. 설정] ---
 def env_or_default(name, default):
-    """환경변수 값. 없거나 비어 있으면(공백만 있어도) 기본값.
+    """환경변수 값(앞뒤 공백 제거). 없거나 비어 있으면(공백만 있어도) 기본값.
 
     워크플로는 시크릿을 등록하지 않아도 env에 빈 문자열을 넣으므로 os.environ.get의 기본값이 쓰이지 않는다.
     """
-    value = os.environ.get(name, '')
-    return value if value.strip() else default
+    value = os.environ.get(name, '').strip()
+    return value or default
 
 NX = int(env_or_default('KMA_NX', 60))
 NY = int(env_or_default('KMA_NY', 127))
