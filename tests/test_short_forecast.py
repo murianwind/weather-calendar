@@ -119,11 +119,20 @@ def test_precipitation_without_probability_shows_dash():
     assert '[00시] 🌧️ 비 3°C (☔- 💧90% 🚩1.0m/s)' in desc
 
 
-def test_day_without_temperature_builds_no_event_and_next_day_starts_fresh():
-    # Given 오늘은 기온 없이 하늘 상태만 있고, 내일 00시부터 값이 있음
+def test_day_without_temperature_builds_no_event():
+    # Given 오늘은 기온 없이 하늘 상태만 있고, 내일 00시에는 모든 값이 있음
     # When 이벤트를 만듦 / Then 오늘 이벤트는 없고, 내일 00시 줄은 내일 값으로 표시
     raw = (items('20261130', 12, SKY=1)
            + items('20261201', 0, TMP=2, SKY=4, PTY=0, REH=70, WSD=1.5))
     events = by_uid(build(raw))
     assert '20261130@short_summary' not in events
     assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in str(events['20261201@short_summary']['description'])
+
+
+def test_past_hour_values_carry_into_first_future_hour():
+    # Given 9시(지난 시각)에만 값이 있고 지금은 10시 / When 이벤트를 만듦
+    # Then 9시 줄은 없고, 10시 줄은 9시 값을 이어받아 표시
+    raw = items('20261130', 9, TMP=1, SKY=4, PTY=0, REH=80, WSD=0.5) + items('20261130', 12, TMP=5)
+    desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
+    assert '[09시]' not in desc
+    assert '[10시] ☁️ 흐림 1°C (💧80% 🚩0.5m/s)' in desc
