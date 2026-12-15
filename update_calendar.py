@@ -45,6 +45,10 @@ def get_mid_emoji(wf):
     if '맑음' in wf: return "☀️"
     return "☀️"
 
+def _val(value, suffix=''):
+    """값이 없으면 '-', 있으면 값+단위."""
+    return '-' if value is None else f"{value}{suffix}"
+
 _AUTHKEY_PARAM = re.compile(r"(authKey=)[^&\s'\"]+")
 
 def redact(text):
@@ -110,9 +114,13 @@ def parse_short_items(items):
     return forecast_map
 
 def build_short_events(forecast_map, now, today_str, short_end_str, location, update_ts):
-    """D+0~D+3 날짜별 시간별 상세 이벤트 목록. 값이 빠진 시각은 직전 값을 이어받는다."""
+    """D+0~D+3 날짜별 시간별 상세 이벤트 목록.
+
+    값이 빠진 시각은 직전 값을 이어받는다. 이어받을 값도 없으면 '-'로 보이고,
+    값이 하나도 없는 시각은 줄을 만들지 않는다(임의 기본값을 예보처럼 보이지 않기 위해).
+    """
     events = []
-    carried = {'TMP': '15', 'SKY': '1', 'PTY': '0', 'REH': '50', 'WSD': '1.0', 'POP': '0'}
+    carried = dict.fromkeys(('TMP', 'SKY', 'PTY', 'REH', 'WSD', 'POP'))
     for d_str in sorted(forecast_map):
         if d_str < today_str or d_str > short_end_str:
             continue
@@ -130,12 +138,12 @@ def build_short_events(forecast_map, now, today_str, short_end_str, location, up
             t_str = f"{h:02d}00"
             event_time = SEOUL_TZ.localize(datetime.strptime(f"{d_str}{t_str}", '%Y%m%d%H%M'))
             carried.update({c: v for c, v in day_data.get(t_str, {}).items() if c in carried})
-            if event_time < now:
+            if event_time < now or all(v is None for v in carried.values()):
                 continue
             emoji, wf_str = get_weather_info(carried['SKY'], carried['PTY'])
-            details = [f"☔{carried['POP']}%"] if carried['PTY'] != '0' else []
-            details += [f"💧{carried['REH']}%", f"🚩{carried['WSD']}m/s"]
-            desc.append(f"[{t_str[:2]}시] {emoji} {wf_str} {carried['TMP']}°C ({' '.join(details)})")
+            details = [f"☔{_val(carried['POP'], '%')}"] if carried['PTY'] not in ('0', None) else []
+            details += [f"💧{_val(carried['REH'], '%')}", f"🚩{_val(carried['WSD'], 'm/s')}"]
+            desc.append(f"[{t_str[:2]}시] {emoji} {wf_str} {_val(carried['TMP'], '°C')} ({' '.join(details)})")
         if not desc:
             continue
         day = datetime.strptime(d_str, '%Y%m%d').date()
@@ -157,10 +165,6 @@ def get_tmfc_candidates(now):
     if effective_now < latest:
         latest -= timedelta(days=1)
     return [latest, latest - timedelta(days=1)]
-
-def _val(value, suffix=''):
-    """값이 없으면 '-', 있으면 값+단위."""
-    return '-' if value is None else f"{value}{suffix}"
 
 def _mid_line(label, wf, rn):
     return f"[{label}] {get_mid_emoji(wf)} {_val(wf)} (☔{_val(rn, '%')})"

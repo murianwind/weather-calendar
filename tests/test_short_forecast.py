@@ -83,3 +83,22 @@ def test_values_carry_over_across_midnight():
            + items('20261201', 0, TMP=2) + items('20261201', 12, TMP=6, SKY=4, PTY=0))
     desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
     assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in desc
+
+
+def test_hours_before_first_value_are_left_out():
+    # Given 오늘 첫 예보가 12시부터(10~11시는 값이 하나도 없음)
+    # When 이벤트를 만듦 / Then 값이 없는 시각은 줄이 없고 임의 기본값(15°C 등)도 보이지 않음
+    raw = items('20261130', 12, TMP=7, SKY=4, PTY=0, REH=60, WSD=2.0, POP=0)
+    desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
+    assert '[10시]' not in desc and '[11시]' not in desc
+    assert '15°C' not in desc
+    assert '[12시] ☁️ 흐림 7°C (💧60% 🚩2.0m/s)' in desc
+
+
+def test_missing_values_without_previous_value_show_dash():
+    # Given 첫 시각에 TMP만 있고 SKY/PTY/REH/WSD는 이어받을 직전 값도 없음
+    # When 이벤트를 만듦 / Then 날씨는 정보없음, 빠진 숫자는 '-', 강수확률은 안 보임
+    raw = items('20261201', 0, TMP=3) + items('20261201', 1, SKY=1, PTY=0, REH=55, WSD=1.2)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] 🌡️ 정보없음 3°C (💧- 🚩-)' in desc
+    assert '[01시] ☀️ 맑음 3°C (💧55% 🚩1.2m/s)' in desc
