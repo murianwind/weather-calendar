@@ -83,3 +83,64 @@ def test_values_carry_over_across_midnight():
            + items('20261201', 0, TMP=2) + items('20261201', 12, TMP=6, SKY=4, PTY=0))
     desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
     assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in desc
+
+
+def test_hours_before_first_value_are_left_out():
+    # Given 오늘 첫 예보가 12시부터(10~11시는 값이 하나도 없음)
+    # When 이벤트를 만듦 / Then 값이 없는 시각은 줄이 없고 임의 기본값(15°C 등)도 보이지 않음
+    raw = items('20261130', 12, TMP=7, SKY=4, PTY=0, REH=60, WSD=2.0, POP=0)
+    desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
+    assert '[10시]' not in desc and '[11시]' not in desc
+    assert '15°C' not in desc
+    assert '[12시] ☁️ 흐림 7°C (💧60% 🚩2.0m/s)' in desc
+
+
+def test_missing_values_without_previous_value_show_dash():
+    # Given 첫 시각에 TMP만 있고 SKY/PTY/REH/WSD는 이어받을 직전 값도 없음
+    # When 이벤트를 만듦 / Then 날씨는 정보없음, 빠진 숫자는 '-', 강수확률은 안 보임
+    raw = items('20261201', 0, TMP=3) + items('20261201', 1, SKY=1, PTY=0, REH=55, WSD=1.2)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] 🌡️ 정보없음 3°C (💧- 🚩-)' in desc
+    assert '[01시] ☀️ 맑음 3°C (💧55% 🚩1.2m/s)' in desc
+
+
+def test_clear_sky_without_known_precipitation_shows_sky_and_hides_rain_probability():
+    # Given SKY=맑음만 있고 이어받을 PTY도 없음 / When 이벤트를 만듦
+    # Then 하늘 상태(맑음)로 표시하고, 강수 형태를 모르니 강수확률은 안 보임
+    raw = items('20261201', 0, TMP=3, SKY=1, REH=40, WSD=1.0, POP=20)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] ☀️ 맑음 3°C (💧40% 🚩1.0m/s)' in desc
+
+
+def test_precipitation_without_probability_shows_dash():
+    # Given 비(PTY=1)인데 강수확률(POP)은 이어받을 값도 없음 / When 이벤트를 만듦 / Then ☔-
+    raw = items('20261201', 0, TMP=3, SKY=4, PTY=1, REH=90, WSD=1.0)
+    desc = str(by_uid(build(raw))['20261201@short_summary']['description'])
+    assert '[00시] 🌧️ 비 3°C (☔- 💧90% 🚩1.0m/s)' in desc
+
+
+def test_day_without_temperature_builds_no_event():
+    # Given 오늘은 기온 없이 하늘 상태만 있고, 내일 00시에는 모든 값이 있음
+    # When 이벤트를 만듦 / Then 오늘 이벤트는 없고, 내일 00시 줄은 내일 값으로 표시
+    raw = (items('20261130', 12, SKY=1)
+           + items('20261201', 0, TMP=2, SKY=4, PTY=0, REH=70, WSD=1.5))
+    events = by_uid(build(raw))
+    assert '20261130@short_summary' not in events
+    assert '[00시] ☁️ 흐림 2°C (💧70% 🚩1.5m/s)' in str(events['20261201@short_summary']['description'])
+
+
+def test_past_hour_values_carry_into_first_future_hour():
+    # Given 9시(지난 시각)에만 값이 있고 지금은 10시 / When 이벤트를 만듦
+    # Then 9시 줄은 없고, 10시 줄은 9시 값을 이어받아 표시
+    raw = items('20261130', 9, TMP=1, SKY=4, PTY=0, REH=80, WSD=0.5) + items('20261130', 12, TMP=5)
+    desc = str(by_uid(build(raw))['20261130@short_summary']['description'])
+    assert '[09시]' not in desc
+    assert '[10시] ☁️ 흐림 1°C (💧80% 🚩0.5m/s)' in desc
+
+
+def test_summary_emoji_is_unknown_without_sky_or_precipitation():
+    # Given 대표 시각(12시)에 SKY·PTY가 없고 이어받을 값도 없음 / When 이벤트를 만듦
+    # Then 요약 제목은 맑음(☀️)을 지어내지 않고 🌡️로 표시
+    raw = items('20261130', 12, TMP=7)
+    ev = by_uid(build(raw))['20261130@short_summary']
+    assert str(ev['summary']) == '🌡️ 7°C/7°C'
