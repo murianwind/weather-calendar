@@ -169,7 +169,7 @@ def run_main(monkeypatch, tmp_path, hour, current_items, release_0200=None, minu
         def now(cls, tz=None):
             return KST.localize(datetime(2026, 11, 30, hour, minute))
 
-    def fake_fetch(url):
+    def fake_fetch(url, **kw):
         if 'tmFc=' in url:
             return None
         base_time = url.split('base_time=')[1][:4]
@@ -227,3 +227,47 @@ def test_extra_0200_request_does_not_change_short_result_flag(monkeypatch, tmp_p
     # Given 02시 발표 조회만 실패 / Then 단기예보 갱신 여부(result.json short)는 현재 발표 기준으로 true
     run_main(monkeypatch, tmp_path, 20, hours(TODAY, 21, 23, TMP=2, **FULL), release_0200=None)
     assert json.loads((tmp_path / 'result.json').read_text())['short'] is True
+
+
+# ---------------------------------------------------------------------------
+# Feature: 오늘 최저/최고는 최신 발표 값을 우선하고, 빈 쪽만 이전 값으로 채운다 (리뷰 ed679f8)
+# ---------------------------------------------------------------------------
+def test_newer_lower_tmx_is_not_overridden_by_0200_release(monkeypatch):
+    # Given 현재 발표에 TMX=6만 있고, 02시 발표엔 TMN -3, TMX 8
+    forecast_map = uc.parse_short_items(items(TODAY, 15, TMX=6))
+    release = items(TODAY, 6, TMN=-3) + items(TODAY, 15, TMX=8)
+    monkeypatch.setattr(uc, 'fetch_api', lambda url, **kw: page(release, len(release)))
+    # When / Then 최고는 최신 발표의 6, 최저만 02시 발표로 채운다
+    assert uc.today_extremes(forecast_map, TODAY, TODAY, '1100', None) == (-3.0, 6.0)
+
+
+def test_newer_tmx_is_not_overridden_by_cache_when_0200_fails(monkeypatch):
+    forecast_map = uc.parse_short_items(items(TODAY, 15, TMX=6))
+    cached = by_uid(build(items(TODAY, 12, TMP=-2, **FULL) + items(TODAY, 13, TMP=9, **FULL)))
+    raw_ical = cached[f'{TODAY}@short_summary'].to_ical()
+    monkeypatch.setattr(uc, 'fetch_api', lambda url, **kw: None)
+    assert uc.today_extremes(forecast_map, TODAY, TODAY, '1100', raw_ical) == (-2.0, 6.0)
+
+
+# ---------------------------------------------------------------------------
+# Feature: 요청이 늘어도 스텝 제한 시간 안에 끝난다 (리뷰 ed679f8)
+# ---------------------------------------------------------------------------
+def test_0200_lookup_uses_short_read_timeout(monkeypatch):
+    seen = []
+
+    def fake_fetch(url, **kw):
+        seen.append(kw.get('timeout'))
+        return page([], 0)
+    monkeypatch.setattr(uc, 'fetch_api', fake_fetch)
+    uc.today_extremes({}, TODAY, TODAY, '2000', None)
+    assert seen == [uc.EXTREMES_TIMEOUT]
+    assert uc.EXTREMES_TIMEOUT[1] < 30
+
+
+def test_update_script_step_allows_worst_case_request_time():
+    import yaml
+    path = os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'update.yml')
+    with open(path, encoding='utf-8') as f:
+        steps = {s['name']: s for s in yaml.safe_load(f)['jobs']['fetch']['steps']}
+    # 단기 2페이지(각 최대 40초) + 02시 발표(25초) + 중기 4회(각 40초) = 265초
+    assert steps['Run update script']['timeout-minutes'] * 60 >= 265
