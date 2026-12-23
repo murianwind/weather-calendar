@@ -121,11 +121,86 @@ def parse_short_items(items):
         day.setdefault(it['fcstTime'], {})[it['category']] = it['fcstValue']
     return forecast_map
 
-def build_short_events(forecast_map, now, today_str, short_end_str, location, update_ts):
+SHORT_URL = "https://apihub.kma.go.kr/api/typ02/openApi/VilageFcstInfoService_2.0/getVilageFcst"
+SHORT_ROWS = 1000
+SHORT_MAX_PAGES = 5
+
+def _total_count(res):
+    try:
+        return int(res['response']['body']['totalCount'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+def fetch_short_items(base_date, base_time, rows=SHORT_ROWS, max_pages=SHORT_MAX_PAGES):
+    """base_date/base_time 발표분 단기예보 item 전부. 한 페이지에 다 안 들어오면 totalCount까지 다음 페이지를 받는다.
+
+    페이지 하나라도 실패하면 일부만 받은 예보를 쓰지 않도록 None(캐시 재사용).
+    totalCount가 없는 응답은 첫 페이지만 쓴다.
+    """
+    collected = []
+    for page_no in range(1, max_pages + 1):
+        res = fetch_api(
+            f"{SHORT_URL}?dataType=JSON&base_date={base_date}&base_time={base_time}"
+            f"&nx={NX}&ny={NY}&numOfRows={rows}&pageNo={page_no}&authKey={API_KEY}"
+        )
+        page_items = extract_short_items(res)
+        if page_items is None:
+            return None
+        collected += page_items
+        total = _total_count(res)
+        if total is None or len(collected) >= total or len(page_items) < rows:
+            return collected
+    if max_pages > 1:
+        print(f"[단기예보] {max_pages}페이지까지만 받았습니다 (base_date={base_date}, base_time={base_time})")
+    return collected
+
+def extremes_from_forecast(forecast_map, d_str):
+    """d_str 날짜의 일 최저(TMN)/최고(TMX) 예보. 없는 쪽은 None."""
+    day = forecast_map.get(d_str, {})
+    tmn = [float(v['TMN']) for v in day.values() if 'TMN' in v]
+    tmx = [float(v['TMX']) for v in day.values() if 'TMX' in v]
+    return (min(tmn) if tmn else None, max(tmx) if tmx else None)
+
+_SUMMARY_EXTREMES = re.compile(r'(-?\d+)°C/(-?\d+)°C')
+
+def extremes_from_cached_event(raw_ical):
+    """캐시된 단기 이벤트 제목('☀️ -2°C/9°C')의 최저/최고. 읽을 수 없으면 (None, None)."""
+    event = event_from_cache(raw_ical)
+    match = _SUMMARY_EXTREMES.search(str(event.get('summary', ''))) if event is not None else None
+    return (float(match[1]), float(match[2])) if match else (None, None)
+
+def _merge_extremes(a, b):
+    lows = [v for v in (a[0], b[0]) if v is not None]
+    highs = [v for v in (a[1], b[1]) if v is not None]
+    return (min(lows) if lows else None, max(highs) if highs else None)
+
+def today_extremes(forecast_map, today_str, base_date, base_time, cached_raw):
+    """오늘 하루 전체의 최저/최고.
+
+    1순위: 지금 받은 발표분의 오늘 TMN/TMX(새벽 발표에 들어 있음)
+    2순위: 오늘 02시 발표분의 TMN/TMX(지금이 그 뒤의 발표일 때 한 번 더 조회)
+    3순위: 직전 캐시의 오늘 제목 최저/최고
+    """
+    result = extremes_from_forecast(forecast_map, today_str)
+    if None in result and base_date == today_str and base_time != '0200':
+        # 오늘 TMN(06시)·TMX(15시)는 02시 발표 첫 페이지(1000건, 약 80시간분) 안에 있다.
+        release = fetch_short_items(today_str, '0200', max_pages=1)
+        if release is None:
+            print("[단기예보] 오늘 02시 발표 조회 실패 -> 오늘 최저/최고는 캐시로 보충")
+        else:
+            result = _merge_extremes(result, extremes_from_forecast(parse_short_items(release), today_str))
+    if None in result and cached_raw is not None:
+        result = _merge_extremes(result, extremes_from_cached_event(cached_raw))
+    return result
+
+def build_short_events(forecast_map, now, today_str, short_end_str, location, update_ts, extremes=None):
     """D+0~D+3 날짜별 시간별 상세 이벤트 목록.
 
     값이 빠진 시각은 직전 값을 이어받는다. 이어받을 값도 없으면 '-'로 보이고,
     값이 하나도 없는 시각은 줄을 만들지 않는다(임의 기본값을 예보처럼 보이지 않기 위해).
+    그날 받은 예보의 마지막 시각 뒤로는 줄을 만들지 않는다(응답이 끝난 뒤를 마지막 값으로 채우지 않기 위해).
+    extremes({날짜: (최저, 최고)})가 있으면 제목의 최저/최고는 그 값과 시간별 기온을 함께 본다
+    (오늘은 남은 시각만 응답에 있어 하루 전체의 최저/최고를 따로 넘겨받는다).
     """
     events = []
     carried = dict.fromkeys(('TMP', 'SKY', 'PTY', 'REH', 'WSD', 'POP'))
@@ -136,6 +211,10 @@ def build_short_events(forecast_map, now, today_str, short_end_str, location, up
         tmps = [float(day_data[t]['TMP']) for t in day_data if 'TMP' in day_data[t]]
         if not tmps:
             continue
+        low, high = (extremes or {}).get(d_str, (None, None))
+        t_min = min(tmps) if low is None else min(min(tmps), low)
+        t_max = max(tmps) if high is None else max(max(tmps), high)
+        last_t = max(day_data)
         rep_t = '1200' if '1200' in day_data else sorted(day_data)[0]
         rep_emoji, _ = get_weather_info(
             day_data[rep_t].get('SKY', carried['SKY']),
@@ -144,6 +223,8 @@ def build_short_events(forecast_map, now, today_str, short_end_str, location, up
         desc = []
         for h in range(24):
             t_str = f"{h:02d}00"
+            if t_str > last_t:
+                break
             event_time = SEOUL_TZ.localize(datetime.strptime(f"{d_str}{t_str}", '%Y%m%d%H%M'))
             carried.update({c: v for c, v in day_data.get(t_str, {}).items() if c in carried})
             if event_time < now or all(v is None for v in carried.values()):
@@ -156,7 +237,7 @@ def build_short_events(forecast_map, now, today_str, short_end_str, location, up
             continue
         day = datetime.strptime(d_str, '%Y%m%d').date()
         event = Event()
-        event.add('summary', f"{rep_emoji} {int(min(tmps))}°C/{int(max(tmps))}°C")
+        event.add('summary', f"{rep_emoji} {int(t_min)}°C/{int(t_max)}°C")
         event.add('location', location)
         desc.append(f"\n최종 업데이트: {update_ts} (KST)")
         event.add('description', "\n".join(desc))
@@ -282,17 +363,17 @@ def main():
     # --- [3. 단기 예보: D+0 ~ D+3 시간별 상세] ---
     base_date, base_time = get_base_datetime(now)
     print(f"[단기예보] 요청 base_date={base_date} base_time={base_time} (now={now.strftime('%Y-%m-%d %H:%M:%S')})")
-    url_short = (
-        f"https://apihub.kma.go.kr/api/typ02/openApi/VilageFcstInfoService_2.0/getVilageFcst"
-        f"?dataType=JSON&base_date={base_date}&base_time={base_time}"
-        f"&nx={NX}&ny={NY}&numOfRows=1000&authKey={API_KEY}"
-    )
-    short_items = extract_short_items(fetch_api(url_short))
+    short_items = fetch_short_items(base_date, base_time)
     if short_items is None:
         print(f"[단기예보] API 실패 (base_date={base_date}, base_time={base_time}) -> 캐시 재사용 예정")
         api_fallback_occurred = True
     forecast_map = parse_short_items(short_items or [])
-    for event in build_short_events(forecast_map, now, today_str, short_end_str, LOCATION_NAME, update_ts):
+    extremes = {}
+    if any('TMP' in v for v in forecast_map.get(today_str, {}).values()):
+        extremes[today_str] = today_extremes(forecast_map, today_str, base_date, base_time,
+                                             cached_events.get(today_str))
+    for event in build_short_events(forecast_map, now, today_str, short_end_str, LOCATION_NAME, update_ts,
+                                    extremes):
         cal.add_component(event)
         processed_dates.add(str(event['uid'])[:8])
 
