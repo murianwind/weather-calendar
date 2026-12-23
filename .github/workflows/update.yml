@@ -35,14 +35,16 @@ jobs:
       fail-fast: false
       matrix:
         attempt: [1, 2, 3, 4, 5]
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      # 대기하던 실행도 트리거 시점 커밋이 아니라 실행 시점의 브랜치 최신 커밋(최신 캐시)을 받습니다.
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
@@ -106,7 +108,7 @@ jobs:
 
       - name: Upload attempt report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report-attempt-${{ matrix.attempt }}
           path: report/report-${{ matrix.attempt }}.json
@@ -115,7 +117,7 @@ jobs:
       # 단기 또는 중기 중 하나라도 API로 갱신한 시도는 artifact로 올립니다(구간별 병합용).
       - name: Upload result (if anything was refreshed)
         if: steps.result.outputs.any == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weather-ics-attempt-${{ matrix.attempt }}
           path: |
@@ -144,14 +146,15 @@ jobs:
     needs: fetch
     if: always()
     runs-on: ubuntu-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      # 앞 실행이 push한 weather.ics 위에서 병합·커밋하도록 실행 시점의 브랜치 최신 커밋을 받습니다.
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
@@ -161,14 +164,14 @@ jobs:
       # 시도별로 폴더가 나뉘도록 merge-multiple 없이 받습니다.
       - name: Download refreshed attempts
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: weather-ics-attempt-*
           path: attempts
 
       - name: Download all attempt reports
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: report-attempt-*
           path: reports
@@ -212,19 +215,40 @@ jobs:
         id: merge
         run: python merge_attempts.py attempts weather.ics
 
+      # weather.ics의 스테이징된 변경만 봅니다(병합용 attempts/·reports/ 폴더는 추적하지 않음).
+      # push가 거절되면(그사이 다른 커밋이 올라옴) 원격 최신 커밋 위로 다시 올려 최대 3번 시도합니다.
       - name: Commit and Push changes
         if: steps.merge.outputs.any_fresh == 'true'
+        env:
+          BRANCH: ${{ github.ref_name }}
         run: |
           KST_TIME=$(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M:%S')
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add weather.ics
-          if [ -n "$(git status --porcelain)" ]; then
-            git commit -m "Update weather.ics [$KST_TIME KST]"
-            git push
-          else
+          if git diff --cached --quiet; then
             echo "No changes to commit"
+            exit 0
           fi
+          git commit -m "Update weather.ics [$KST_TIME KST]"
+          for try in 1 2 3; do
+            if git push origin "HEAD:$BRANCH"; then
+              exit 0
+            fi
+            echo "::warning::push가 거절됐습니다($try/3). 원격 최신 커밋 위로 다시 올립니다."
+            # 받기 실패(일시적인 네트워크·서버 오류)는 다음 시도로 넘기고, rebase 실패만 충돌로 끝냅니다.
+            if ! git fetch origin "$BRANCH"; then
+              echo "::warning::원격 최신 커밋을 받지 못했습니다($try/3)."
+              continue
+            fi
+            if ! git rebase FETCH_HEAD; then
+              git rebase --abort || true
+              echo "::error::원격 최신 커밋 위로 다시 올리지 못했습니다(충돌)."
+              exit 1
+            fi
+          done
+          echo "::error::push를 3번 시도했지만 모두 거절됐습니다."
+          exit 1
 
       - name: Warn when a section stayed cached
         if: steps.merge.outputs.any_fresh == 'true' && (steps.merge.outputs.short_fresh != 'true' || steps.merge.outputs.mid_fresh != 'true')

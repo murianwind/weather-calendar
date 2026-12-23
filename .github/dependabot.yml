@@ -1,0 +1,7 @@
+# 워크플로의 action(커밋 SHA로 고정)을 매주 확인해 새 버전이 있으면 PR을 올립니다.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
