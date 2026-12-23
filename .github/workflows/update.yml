@@ -236,7 +236,12 @@ jobs:
               exit 0
             fi
             echo "::warning::push가 거절됐습니다($try/3). 원격 최신 커밋 위로 다시 올립니다."
-            if ! git pull --rebase origin "$BRANCH"; then
+            # 받기 실패(일시적인 네트워크·서버 오류)는 다음 시도로 넘기고, rebase 실패만 충돌로 끝냅니다.
+            if ! git fetch origin "$BRANCH"; then
+              echo "::warning::원격 최신 커밋을 받지 못했습니다($try/3)."
+              continue
+            fi
+            if ! git rebase FETCH_HEAD; then
               git rebase --abort || true
               echo "::error::원격 최신 커밋 위로 다시 올리지 못했습니다(충돌)."
               exit 1

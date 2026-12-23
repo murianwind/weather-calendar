@@ -84,9 +84,8 @@ def git(cwd, *args):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-@pytest.fixture
-def repo(tmp_path):
-    """Given 원격(bare)과 그것을 클론한 작업 폴더. weather.ics가 이미 커밋돼 있다."""
+def make_repo(tmp_path, shallow=False):
+    """원격(bare)과 그것을 클론한 작업 폴더. weather.ics가 이미 커밋돼 있다."""
     remote = tmp_path / 'remote.git'
     git(tmp_path, 'init', '-q', '--bare', '-b', 'main', str(remote))
     seed = tmp_path / 'seed'
@@ -98,8 +97,23 @@ def repo(tmp_path):
     git(seed, 'commit', '-q', '-m', 'seed')
     git(seed, 'push', '-q', 'origin', 'HEAD:main')
     work = tmp_path / 'work'
-    git(tmp_path, 'clone', '-q', str(remote), str(work))
+    # 실제 checkout처럼 얕은 클론(--depth 1)도 만들 수 있다.
+    source = f'file://{remote}' if shallow else str(remote)
+    git(tmp_path, 'clone', '-q', *(['--depth', '1'] if shallow else []), source, str(work))
     return {'remote': remote, 'seed': seed, 'work': work}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """Given 원격(bare)과 그것을 클론한 작업 폴더."""
+    return make_repo(tmp_path)
+
+
+def push_from_seed(repo, path, content, message):
+    (repo['seed'] / path).write_text(content)
+    git(repo['seed'], 'add', '.')
+    git(repo['seed'], 'commit', '-q', '-m', message)
+    git(repo['seed'], 'push', '-q', 'origin', 'HEAD:main')
 
 
 def run_commit_step(work):
@@ -137,10 +151,7 @@ def test_changed_calendar_is_committed_and_pushed(repo):
 
 def test_push_rejected_by_newer_remote_commit_is_retried_on_top_of_it(repo):
     # Given 작업 폴더를 받은 뒤 원격에 다른 커밋(코드 변경)이 올라왔다
-    (repo['seed'] / 'update_calendar.py').write_text('# changed\n')
-    git(repo['seed'], 'add', '.')
-    git(repo['seed'], 'commit', '-q', '-m', 'code change')
-    git(repo['seed'], 'push', '-q', 'origin', 'HEAD:main')
+    push_from_seed(repo, 'update_calendar.py', '# changed\n', 'code change')
     (repo['work'] / 'weather.ics').write_text('new\n')
     # When 커밋 스텝을 실행하면
     result = run_commit_step(repo['work'])
@@ -149,6 +160,58 @@ def test_push_rejected_by_newer_remote_commit_is_retried_on_top_of_it(repo):
     log = remote_log(repo)
     assert log[0].startswith('Update weather.ics [') and log[1] == 'code change'
     assert git(repo['remote'], 'show', 'main:weather.ics') == 'new'
+
+
+def test_retry_works_from_shallow_clone_after_several_remote_commits(tmp_path):
+    # Given 실제 checkout처럼 얕은 클론(--depth 1)이고, 그 뒤 원격에 커밋이 두 개 올라왔다
+    repo = make_repo(tmp_path, shallow=True)
+    push_from_seed(repo, 'a.txt', 'a\n', 'remote 1')
+    push_from_seed(repo, 'b.txt', 'b\n', 'remote 2')
+    (repo['work'] / 'weather.ics').write_text('new\n')
+    # When 커밋 스텝을 실행하면 / Then 그 위로 다시 올려 push에 성공한다
+    result = run_commit_step(repo['work'])
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert remote_log(repo)[1:3] == ['remote 2', 'remote 1']
+    assert git(repo['remote'], 'show', 'main:weather.ics') == 'new'
+
+
+def test_conflicting_remote_calendar_fails_without_leaving_rebase(repo):
+    # Given 원격에서 weather.ics의 같은 줄이 먼저 바뀌었다
+    push_from_seed(repo, 'weather.ics', 'other\n', 'other calendar')
+    (repo['work'] / 'weather.ics').write_text('new\n')
+    # When 커밋 스텝을 실행하면
+    result = run_commit_step(repo['work'])
+    # Then 충돌로 실패하고, 원격은 그대로이며, 작업 폴더에 진행 중인 rebase가 남지 않는다
+    assert result.returncode == 1
+    assert '충돌' in result.stdout
+    assert git(repo['remote'], 'show', 'main:weather.ics') == 'other'
+    git_dir = repo['work'] / '.git'
+    assert not (git_dir / 'rebase-merge').exists() and not (git_dir / 'rebase-apply').exists()
+
+
+def test_push_rejected_every_time_gives_up_after_three_tries(repo):
+    # Given 원격이 push를 항상 거절한다
+    hook = repo['remote'] / 'hooks' / 'pre-receive'
+    hook.write_text('#!/bin/sh\nexit 1\n')
+    hook.chmod(0o755)
+    (repo['work'] / 'weather.ics').write_text('new\n')
+    # When 커밋 스텝을 실행하면 / Then 3번 시도한 뒤 실패로 끝난다
+    result = run_commit_step(repo['work'])
+    assert result.returncode == 1
+    assert result.stdout.count('::warning::push가 거절됐습니다') == 3
+    assert 'push를 3번 시도했지만' in result.stdout
+    assert remote_log(repo) == ['seed']
+
+
+def test_failed_fetch_moves_on_to_next_try_instead_of_reporting_conflict(repo):
+    # Given 원격 fetch가 잠깐 실패한다(원격 주소를 없는 곳으로 바꿔 push·fetch 모두 실패)
+    git(repo['work'], 'remote', 'set-url', 'origin', str(repo['remote']) + '-missing')
+    (repo['work'] / 'weather.ics').write_text('new\n')
+    result = run_commit_step(repo['work'])
+    # Then '충돌'로 바로 끝내지 않고 남은 시도를 이어 간 뒤 실패로 끝난다
+    assert result.returncode == 1
+    assert '충돌' not in result.stdout
+    assert result.stdout.count('::warning::원격 최신 커밋을 받지 못했습니다') == 3
 
 
 def test_commit_step_does_not_change_global_git_config():
