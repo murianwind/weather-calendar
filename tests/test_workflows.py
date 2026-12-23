@@ -116,9 +116,11 @@ def push_from_seed(repo, path, content, message):
     git(repo['seed'], 'push', '-q', 'origin', 'HEAD:main')
 
 
-def run_commit_step(work):
+def run_commit_step(work, path_prefix=None):
     script = step(load('update.yml'), 'commit', 'Commit and Push changes')['run']
     env = dict(os.environ, BRANCH='main', GIT_TERMINAL_PROMPT='0')
+    if path_prefix:
+        env['PATH'] = f"{path_prefix}{os.pathsep}{env['PATH']}"
     return subprocess.run(['bash', '-e', '-c', script], cwd=work, env=env,
                           capture_output=True, text=True, check=False)
 
@@ -212,6 +214,29 @@ def test_failed_fetch_moves_on_to_next_try_instead_of_reporting_conflict(repo):
     assert result.returncode == 1
     assert '충돌' not in result.stdout
     assert result.stdout.count('::warning::원격 최신 커밋을 받지 못했습니다') == 3
+
+
+def test_fetch_failing_once_recovers_on_next_try(repo, tmp_path):
+    # Given 원격에 다른 커밋이 있고, 첫 git fetch만 실패한다
+    push_from_seed(repo, 'update_calendar.py', '# changed\n', 'code change')
+    real_git = subprocess.run(['bash', '-c', 'command -v git'], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    marker = tmp_path / 'fetch-failed-once'
+    (bin_dir / 'git').write_text(
+        '#!/bin/sh\n'
+        f'if [ "$1" = fetch ] && [ ! -e "{marker}" ]; then touch "{marker}"; exit 1; fi\n'
+        f'exec "{real_git}" "$@"\n')
+    (bin_dir / 'git').chmod(0o755)
+    (repo['work'] / 'weather.ics').write_text('new\n')
+    # When 커밋 스텝을 실행하면
+    result = run_commit_step(repo['work'], path_prefix=bin_dir)
+    # Then 다음 시도에서 받아 다시 올린 뒤 push에 성공한다
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.stdout.count('::warning::원격 최신 커밋을 받지 못했습니다') == 1
+    log = remote_log(repo)
+    assert log[0].startswith('Update weather.ics [') and log[1] == 'code change'
 
 
 def test_commit_step_does_not_change_global_git_config():
