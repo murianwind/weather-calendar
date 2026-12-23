@@ -64,7 +64,8 @@ jobs:
       - name: Run update script
         id: run_script
         continue-on-error: true
-        timeout-minutes: 3
+        # 단기 2페이지 + 오늘 02시 발표 + 중기(직전 발표까지 4회)를 느린 응답에서도 끝내도록 5분.
+        timeout-minutes: 5
         env:
           KMA_API_KEY: ${{ secrets.KMA_API_KEY }}
           KMA_NX: ${{ secrets.KMA_NX }}
