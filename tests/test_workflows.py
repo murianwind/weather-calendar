@@ -63,6 +63,19 @@ def test_dependabot_watches_github_actions_weekly():
     assert actions and actions[0]['schedule']['interval'] == 'weekly'
 
 
+def test_dependabot_watches_pinned_requirements_weekly():
+    # Given Dependabot 설정의 pip 항목은
+    with open(os.path.join(ROOT, '.github', 'dependabot.yml'), encoding='utf-8') as f:
+        config = yaml.safe_load(f)
+    pip = [u for u in config['updates'] if u['package-ecosystem'] == 'pip']
+    # Then 루트의 requirements.txt 고정 버전을 매주 확인한다
+    assert len(pip) == 1
+    assert pip[0]['directory'] == '/'
+    assert pip[0]['schedule']['interval'] == 'weekly'
+    # And 갱신은 한 PR로 묶는다
+    assert any(group.get('patterns') == ['*'] for group in pip[0].get('groups', {}).values())
+
+
 # ---------------------------------------------------------------------------
 # Feature: 대기하던 실행도 실행 시점의 브랜치 최신 커밋을 받는다 (#16)
 # ---------------------------------------------------------------------------
