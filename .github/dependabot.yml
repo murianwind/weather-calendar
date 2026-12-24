@@ -5,3 +5,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # requirements.txt의 고정 버전(requests, pytz, icalendar)을 매주 확인해 PR을 올립니다.
+  # 갱신은 한 PR로 묶고, CI(tests.yml)가 통과하면 머지합니다.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      pip-dependencies:
+        patterns:
+          - "*"
