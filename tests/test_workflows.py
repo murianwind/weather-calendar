@@ -72,6 +72,8 @@ def test_dependabot_watches_pinned_requirements_weekly():
     assert len(pip) == 1
     assert pip[0]['directory'] == '/'
     assert pip[0]['schedule']['interval'] == 'weekly'
+    # And 갱신은 한 PR로 묶는다
+    assert any(group.get('patterns') == ['*'] for group in pip[0].get('groups', {}).values())
 
 
 # ---------------------------------------------------------------------------
